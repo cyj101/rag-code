@@ -1,0 +1,180 @@
+# ==============================================================
+# RAG 知识库后端 —— 中间件编排（P1 全量：MySQL + Redis + ES(+IK) + Kafka + MinIO）
+# 本文件位于 docker/ 目录：在服务器上请先 cd docker 再执行 docker compose。
+# 运行位置：腾讯云 CentOS 7.9 服务器；后端在本机 IDEA 公网直连。
+#
+# 前置条件（在服务器上执行一次）：
+#   1. 内核参数（ES 必须）：sysctl -w vm.max_map_count=262144
+#      持久化：echo 'vm.max_map_count=262144' >> /etc/sysctl.conf && sysctl -p
+#   2. 腾讯云安全组只放行开发机公网 IP，不要对全网开放
+#      3306 / 6379 / 9200 / 9092 / 19000 / 19001。
+#   3. 复制 .env.example 为 .env 并填写真实值，重点：
+#        MYSQL_ROOT_PASSWORD / REDIS_PASSWORD / MINIO_ROOT_PASSWORD
+#        KAFKA_ADVERTISED_HOST=服务器公网 IP（不能写 localhost）
+#   4. 建议 Docker Compose v2（docker compose 子命令）。
+#   5. 国内服务器拉取镜像慢/失败时，可先配置 Docker 镜像加速器。
+#
+# 首次启动：docker compose up -d --build
+#   （会联网构建 ES 镜像并预装 IK 插件；之后可改为 docker compose up -d，不再联网）
+# 验收：docker compose ps —— MySQL/Redis/ES/Kafka/MinIO 五个服务应全部 healthy
+# ==============================================================
+
+services:
+  mysql:
+    image: mysql:8
+    container_name: rag-backend-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-rag}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --lower_case_table_names=1
+      - --default-time-zone=+08:00
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
+  redis:
+    image: redis:7
+    container_name: rag-backend-redis
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD} ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  elasticsearch:
+    build:
+      context: ./es
+    image: rag-backend-elasticsearch:8.10.0-ik
+    container_name: rag-backend-elasticsearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      network.host: 0.0.0.0
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+      TZ: Asia/Shanghai
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      # 官方 ES 镜像不含 curl，改用 bash 内置 /dev/tcp 探测 9200 端口是否可连接
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9200'"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+
+  kafka:
+    image: bitnami/kafka:3.6.0
+    container_name: rag-backend-kafka
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
+      # KRaft 集群 ID 必须是 22 位 base64(url-safe) 编码的 UUID，不能是带横杠的 UUID
+      KAFKA_KRAFT_CLUSTER_ID: ${KAFKA_KRAFT_CLUSTER_ID:-6NJ9m3mZQuCkFNjNSzhsgg}
+      KAFKA_CFG_NODE_ID: 0
+      KAFKA_CFG_PROCESS_ROLES: controller,broker
+      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093
+      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      # 内部监听 9094 供容器网络内 init / 健康检查使用；外部监听 9092 供后端公网连接
+      KAFKA_CFG_LISTENERS: CONTROLLER://:9093,INTERNAL://:9094,EXTERNAL://:9092
+      # advertised.listeners 不能写 localhost；EXTERNAL 写后端可访问的服务器公网 IP
+      KAFKA_CFG_ADVERTISED_LISTENERS: INTERNAL://kafka:9094,EXTERNAL://${KAFKA_ADVERTISED_HOST}:9092
+      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "false"
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka-data:/bitnami/kafka
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/bitnami/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9094 >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 40s
+
+  minio:
+    image: minio/minio:latest
+    container_name: rag-backend-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      # 供 healthcheck 使用：让容器内 mc 内置 local 别名指向本机 9000
+      MC_HOST_local: http://localhost:9000
+      TZ: Asia/Shanghai
+    command: ["server", "/data", "--console-address", ":9001"]
+    ports:
+      - "19000:9000"
+      - "19001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  # 一次性初始化：创建 MinIO bucket（幂等，可重复执行；成功后退出码 0）
+  minio-init:
+    image: minio/mc:latest
+    container_name: rag-backend-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mc alias set local "http://minio:9000" "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}" &&
+        mc mb --ignore-existing local/uploads &&
+        echo "minio bucket 'uploads' ready"
+    restart: "no"
+
+  # 一次性初始化：创建 Kafka topic（幂等，可重复执行；成功后退出码 0）
+  kafka-init:
+    image: bitnami/kafka:3.6.0
+    container_name: rag-backend-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9094 --create --if-not-exists --topic file-processing-topic1 --partitions 1 --replication-factor 1 &&
+        /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9094 --create --if-not-exists --topic file-processing-dlt --partitions 1 --replication-factor 1 &&
+        echo "kafka topics ready"
+    restart: "no"
+
+volumes:
+  mysql-data:
+  redis-data:
+  es-data:
+  kafka-data:
+  minio-data:

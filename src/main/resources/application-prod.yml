@@ -1,0 +1,11 @@
+# 生产环境配置，云部署阶段（P6）再补充完整。
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+
+logging:
+  level:
+    root: WARN
+    cn.edu.sit.ragbackend: INFO

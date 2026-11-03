@@ -1,0 +1,8 @@
+# 单元测试专用：使用 H2 内存库，不依赖真实 MySQL / Redis。
+# 数据源连接信息放在测试类的 @TestPropertySource 中，
+# 以最高优先级覆盖可能存在的本地 .env 变量。
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false

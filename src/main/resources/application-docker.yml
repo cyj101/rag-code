@@ -1,0 +1,6 @@
+# 容器化运行配置，云部署阶段（P6）再补充完整。
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
