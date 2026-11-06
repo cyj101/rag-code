@@ -35,3 +35,25 @@ management:
   endpoint:
     health:
       show-details: always
+
+jwt:
+  # 必须是 Base64 编码字符串
+  secret-key: ${JWT_SECRET_KEY:}
+
+admin:
+  bootstrap:
+    # 仅用于首次引导创建管理员账号，创建成功后应关闭
+    enabled: ${ADMIN_BOOTSTRAP_ENABLED:false}
+    username: ${ADMIN_BOOTSTRAP_USERNAME:}
+    password: ${ADMIN_BOOTSTRAP_PASSWORD:}
+    primary-org: ${ADMIN_BOOTSTRAP_PRIMARY_ORG:default}
+    org-tags: ${ADMIN_BOOTSTRAP_ORG_TAGS:default,admin}
+
+app:
+  auth:
+    registration:
+      # OPEN: 开放注册
+      # INVITE_ONLY: 必须邀请码
+      # CLOSED: 完全关闭注册
+      mode: ${APP_AUTH_REGISTRATION_MODE:INVITE_ONLY}
+      invite-required: ${APP_AUTH_INVITE_REQUIRED:true}
