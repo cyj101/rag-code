@@ -6,3 +6,8 @@ spring:
     hibernate:
       ddl-auto: create-drop
     show-sql: false
+
+# P3 中间件不参与单元测试：关闭 ES 索引初始化，避免 contextLoads 依赖真实 ES
+elasticsearch:
+  init:
+    enabled: false

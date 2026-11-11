@@ -11,7 +11,9 @@ import org.springframework.test.context.TestPropertySource;
         "spring.datasource.url=jdbc:h2:mem:rag_backend;MODE=MySQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.username=sa",
         "spring.datasource.password=",
-        "spring.datasource.driver-class-name=org.h2.Driver"
+        "spring.datasource.driver-class-name=org.h2.Driver",
+        "elasticsearch.init.enabled=false",
+        "spring.kafka.bootstrap-servers=127.0.0.1:9092"
 })
 class RagBackendApplicationTests
 {

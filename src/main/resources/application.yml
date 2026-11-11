@@ -26,6 +26,19 @@ spring:
       enabled: true
       max-file-size: 50MB
       max-request-size: 100MB
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
+    consumer:
+      group-id: file-processing-group
+      auto-offset-reset: earliest
+      properties:
+        spring.json.trusted.packages: "*"
+    topic:
+      # 文件上传完成后进入该主题，消费者会顺序完成「解析 + 向量化」
+      file-processing: file-processing-topic1
+      dlt: file-processing-dlt
+      partitions: 1
+      replication-factor: 1
 
 management:
   endpoints:
@@ -57,3 +70,38 @@ app:
       # CLOSED: 完全关闭注册
       mode: ${APP_AUTH_REGISTRATION_MODE:INVITE_ONLY}
       invite-required: ${APP_AUTH_INVITE_REQUIRED:true}
+
+minio:
+  # MinIO 用于存储原始文件，对象 URL 会进入 Kafka 处理链路
+  endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+  accessKey: ${MINIO_ACCESS_KEY:}
+  secretKey: ${MINIO_SECRET_KEY:}
+  bucketName: ${MINIO_BUCKET_NAME:uploads}
+  publicUrl: ${MINIO_PUBLIC_URL:http://localhost:9000}
+
+elasticsearch:
+  # 本地开发沿用 P1 决策：关闭 xpack.security 走 HTTP
+  host: ${ELASTICSEARCH_HOST:localhost}
+  port: ${ELASTICSEARCH_PORT:9200}
+  scheme: ${ELASTICSEARCH_SCHEME:http}
+  username: ${ELASTICSEARCH_USERNAME:elastic}
+  password: ${ELASTICSEARCH_PASSWORD:}
+  insecure-trust-all-certificates: ${ELASTICSEARCH_INSECURE_TRUST_ALL_CERTIFICATES:true}
+  init:
+    enabled: ${ELASTICSEARCH_INIT_ENABLE:true}
+
+embedding:
+  api:
+    # 向量服务配置（阿里百炼 text-embedding-v4）
+    url: ${EMBEDDING_API_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+    key: ${EMBEDDING_API_KEY:}
+    model: ${EMBEDDING_API_MODEL:text-embedding-v4}
+    batch-size: ${EMBEDDING_BATCH_SIZE:10}
+    dimension: ${EMBEDDING_DIMENSION:2048}
+
+file:
+  parsing:
+    chunk-size: 512
+    parent-chunk-size: 1048576
+    buffer-size: 8192
+    max-memory-threshold: 0.8
