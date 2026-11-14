@@ -24,7 +24,8 @@ import java.util.Map;
 public class EmbeddingClient {
 
     public enum UsageType {
-        UPLOAD
+        UPLOAD,
+        QUERY
     }
 
     @Value("${embedding.api.batch-size:100}")

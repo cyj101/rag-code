@@ -4,6 +4,7 @@ import cn.edu.sit.ragbackend.model.FileUpload;
 import cn.edu.sit.ragbackend.model.OrganizationTag;
 import cn.edu.sit.ragbackend.repository.FileUploadRepository;
 import cn.edu.sit.ragbackend.repository.OrganizationTagRepository;
+import cn.edu.sit.ragbackend.service.ChatHandler;
 import cn.edu.sit.ragbackend.service.DocumentService;
 import cn.edu.sit.ragbackend.utils.LogUtils;
 import cn.edu.sit.ragbackend.utils.JwtUtils;
@@ -43,6 +44,9 @@ public class DocumentController {
     
     @Autowired
     private JwtUtils jwtUtils;
+
+    @Autowired
+    private ChatHandler chatHandler;
 
     /**
      * 删除文档及其相关数据
@@ -668,6 +672,70 @@ public class DocumentController {
             Map<String, Object> response = new HashMap<>();
             response.put("code", HttpStatus.INTERNAL_SERVER_ERROR.value());
             response.put("message", "文件下载失败: " + e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+        }
+    }
+
+    @GetMapping("/reference-detail")
+    public ResponseEntity<?> getReferenceDetail(
+            @RequestParam String sessionId,
+            @RequestParam Integer referenceNumber,
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+
+        LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("GET_REFERENCE_DETAIL");
+        try {
+            LogUtils.logBusiness("GET_REFERENCE_DETAIL", "system",
+                    "接收到获取引用详情请求: sessionId=%s, referenceNumber=%s", sessionId, referenceNumber);
+
+            ChatHandler.ReferenceInfo detail = chatHandler.getReferenceDetail(sessionId, referenceNumber);
+            if (detail == null) {
+                monitor.end("未找到引用映射");
+                Map<String, Object> response = new HashMap<>();
+                response.put("code", HttpStatus.NOT_FOUND.value());
+                response.put("message", "未找到对应的文件引用");
+                return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
+            }
+
+            RequestAuthContext authContext = resolveRequestAuthContext(authorization, null);
+            if (authContext.userId() != null) {
+                boolean hasAccess = documentService.getAccessibleFiles(authContext.userId(), authContext.orgTags()).stream()
+                        .anyMatch(file -> file.getFileMd5().equals(detail.fileMd5()));
+                if (!hasAccess) {
+                    monitor.end("获取引用详情失败：无权限访问引用文件");
+                    Map<String, Object> response = new HashMap<>();
+                    response.put("code", HttpStatus.FORBIDDEN.value());
+                    response.put("message", "无权限访问该引用文件");
+                    return ResponseEntity.status(HttpStatus.FORBIDDEN).body(response);
+                }
+            }
+
+            Map<String, Object> data = new HashMap<>();
+            data.put("fileMd5", detail.fileMd5());
+            data.put("fileName", detail.fileName());
+            data.put("referenceNumber", referenceNumber);
+            data.put("pageNumber", detail.pageNumber());
+            data.put("anchorText", detail.anchorText());
+            data.put("retrievalMode", detail.retrievalMode());
+            data.put("retrievalLabel", detail.retrievalLabel());
+            data.put("retrievalQuery", detail.retrievalQuery());
+            data.put("matchedChunkText", detail.matchedChunkText());
+            data.put("evidenceSnippet", detail.evidenceSnippet());
+            data.put("score", detail.score());
+            data.put("chunkId", detail.chunkId());
+
+            Map<String, Object> response = new HashMap<>();
+            response.put("code", 200);
+            response.put("message", "获取引用详情成功");
+            response.put("data", data);
+            monitor.end("获取引用详情成功");
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            LogUtils.logBusinessError("GET_REFERENCE_DETAIL", "system",
+                    "获取引用详情失败: sessionId=%s, referenceNumber=%s", e, sessionId, referenceNumber);
+            monitor.end("获取引用详情失败: " + e.getMessage());
+            Map<String, Object> response = new HashMap<>();
+            response.put("code", HttpStatus.INTERNAL_SERVER_ERROR.value());
+            response.put("message", "获取引用详情失败: " + e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
         }
     }
