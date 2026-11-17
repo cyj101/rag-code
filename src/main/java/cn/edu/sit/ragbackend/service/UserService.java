@@ -12,12 +12,18 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.unit.DataSize;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Locale;
 import java.util.List;
 import java.util.Map;
@@ -57,12 +63,18 @@ public class UserService {
     
     @Autowired
     private OrganizationTagRepository organizationTagRepository;
+    
+    @Autowired
+    private OrgTagCacheService orgTagCacheService;
 
     @Autowired
     private AppAuthProperties appAuthProperties;
 
     @Autowired
     private InviteCodeService inviteCodeService;
+
+    @Autowired
+    private UsageQuotaService usageQuotaService;
 
     @Value("${spring.servlet.multipart.max-file-size:50MB}")
     private String globalUploadMaxFileSize;
@@ -115,6 +127,10 @@ public class UserService {
         user.setPrimaryOrg(privateTagId);
         
         userRepository.save(user);
+        
+        // 缓存组织标签信息
+        orgTagCacheService.cacheUserOrgTags(username, assignedOrgTags);
+        orgTagCacheService.cacheUserPrimaryOrg(username, privateTagId);
         
         logger.info("User registered successfully with default and private organization tags: {}", username);
     }
@@ -275,6 +291,9 @@ public class UserService {
         
         OrganizationTag savedTag = organizationTagRepository.save(tag);
         
+        // 清除标签缓存，因为层级关系可能变化
+        orgTagCacheService.invalidateAllEffectiveTagsCache();
+        
         return savedTag;
     }
     
@@ -336,6 +355,16 @@ public class UserService {
         }
         
         userRepository.save(user);
+        
+        // 更新缓存
+        orgTagCacheService.deleteUserOrgTagsCache(user.getUsername());
+        orgTagCacheService.cacheUserOrgTags(user.getUsername(), new ArrayList<>(finalTags));
+        // 同时清除有效标签缓存
+        orgTagCacheService.deleteUserEffectiveTagsCache(user.getUsername());
+        
+        if (user.getPrimaryOrg() != null && !user.getPrimaryOrg().isEmpty()) {
+            orgTagCacheService.cacheUserPrimaryOrg(user.getUsername(), user.getPrimaryOrg());
+        }
     }
     
     /**
@@ -348,9 +377,22 @@ public class UserService {
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new CustomException("User not found", HttpStatus.NOT_FOUND));
         
-        // 从数据库获取用户组织标签
-        List<String> orgTags = Arrays.asList(user.getOrgTags().split(","));
-        String primaryOrg = user.getPrimaryOrg();
+        // 尝试从缓存获取
+        List<String> orgTags = orgTagCacheService.getUserOrgTags(username);
+        String primaryOrg = orgTagCacheService.getUserPrimaryOrg(username);
+        
+        // 如果缓存中没有，则从数据库获取
+        if (orgTags == null || orgTags.isEmpty()) {
+            orgTags = Arrays.asList(user.getOrgTags().split(","));
+            // 更新缓存
+            orgTagCacheService.cacheUserOrgTags(username, orgTags);
+        }
+        
+        if (primaryOrg == null || primaryOrg.isEmpty()) {
+            primaryOrg = user.getPrimaryOrg();
+            // 更新缓存
+            orgTagCacheService.cacheUserPrimaryOrg(username, primaryOrg);
+        }
         
         // 获取组织标签的详细信息
         List<Map<String, Object>> orgTagDetails = new ArrayList<>();
@@ -394,6 +436,9 @@ public class UserService {
         
         user.setPrimaryOrg(primaryOrg);
         userRepository.save(user);
+        
+        // 更新缓存
+        orgTagCacheService.cacheUserPrimaryOrg(username, primaryOrg);
     }
     
     /**
@@ -406,21 +451,31 @@ public class UserService {
         // 先通过userId查找用户，然后获取username
         User user = resolveUser(userId);
         
-        // 从数据库获取主组织标签
-        String primaryOrg = user.getPrimaryOrg();
+        String username = user.getUsername();
         
-        // 如果用户没有设置主组织标签，则尝试使用第一个分配的组织标签
+        // 尝试从缓存获取
+        String primaryOrg = orgTagCacheService.getUserPrimaryOrg(username);
+        
+        // 如果缓存中没有，则从数据库获取
         if (primaryOrg == null || primaryOrg.isEmpty()) {
-            String[] tags = user.getOrgTags().split(",");
-            if (tags.length > 0) {
-                primaryOrg = tags[0];
-                // 更新用户的主组织标签
-                user.setPrimaryOrg(primaryOrg);
-                userRepository.save(user);
-            } else {
-                // 如果用户没有任何组织标签，则使用默认标签
-                primaryOrg = DEFAULT_ORG_TAG;
+            primaryOrg = user.getPrimaryOrg();
+            
+            // 如果用户没有设置主组织标签，则尝试使用第一个分配的组织标签
+            if (primaryOrg == null || primaryOrg.isEmpty()) {
+                String[] tags = user.getOrgTags().split(",");
+                if (tags.length > 0) {
+                    primaryOrg = tags[0];
+                    // 更新用户的主组织标签
+                    user.setPrimaryOrg(primaryOrg);
+                    userRepository.save(user);
+                } else {
+                    // 如果用户没有任何组织标签，则使用默认标签
+                    primaryOrg = DEFAULT_ORG_TAG;
+                }
             }
+            
+            // 更新缓存
+            orgTagCacheService.cacheUserPrimaryOrg(username, primaryOrg);
         }
         
         return primaryOrg;
@@ -526,6 +581,9 @@ public class UserService {
         
         OrganizationTag updatedTag = organizationTagRepository.save(tag);
         
+        // 清除所有标签缓存，因为层级关系可能变化
+        orgTagCacheService.invalidateAllEffectiveTagsCache();
+        
         return updatedTag;
     }
 
@@ -629,7 +687,111 @@ public class UserService {
         // 删除标签
         organizationTagRepository.delete(tag);
         
+        // 清除所有标签缓存，因为层级关系可能变化
+        orgTagCacheService.invalidateAllEffectiveTagsCache();
+        
         logger.info("Organization tag deleted successfully: {}", tagId);
+    }
+    
+    /**
+     * 获取用户列表，支持分页和过滤
+     * 
+     * @param keyword 搜索关键词
+     * @param orgTag 组织标签过滤
+     * @param status 用户状态过滤
+     * @param page 页码
+     * @param size 每页大小
+     * @return 用户列表数据
+     */
+    public Map<String, Object> getUserList(String keyword, String orgTag, Integer status, int page, int size) {
+        int safePage = Math.max(page, 1);
+        int safeSize = size > 0 ? size : 10;
+        int pageIndex = safePage - 1;
+        Pageable pageable = PageRequest.of(pageIndex, safeSize, Sort.by("createdAt").descending());
+
+        List<User> filteredUsers = userRepository.findAll(Sort.by("createdAt").descending()).stream()
+                .filter(user -> matchesUserListFilters(user, keyword, orgTag, status))
+                .toList();
+
+        int start = Math.min((int) pageable.getOffset(), filteredUsers.size());
+        int end = Math.min(start + pageable.getPageSize(), filteredUsers.size());
+        List<User> pageContent = start < end ? filteredUsers.subList(start, end) : Collections.emptyList();
+        Page<User> userPage = new PageImpl<>(pageContent, pageable, filteredUsers.size());
+        
+        // 转换为前端需要的格式
+        Map<String, UsageQuotaService.UserUsageSnapshot> usageSnapshots = usageQuotaService.getSnapshots(
+                userPage.getContent().stream()
+                        .map(user -> String.valueOf(user.getId()))
+                        .toList()
+        );
+
+        List<Map<String, Object>> userList = userPage.getContent().stream()
+                .map(user -> {
+                    Map<String, Object> userMap = new HashMap<>();
+                    userMap.put("userId", user.getId());
+                    userMap.put("username", user.getUsername());
+                    
+                    // 获取用户组织标签的详细信息
+                    List<Map<String, String>> orgTagDetails = new ArrayList<>();
+                    if (user.getOrgTags() != null && !user.getOrgTags().isEmpty()) {
+                        Arrays.stream(user.getOrgTags().split(","))
+                                .forEach(tagId -> {
+                                    OrganizationTag tag = organizationTagRepository.findByTagId(tagId)
+                                            .orElse(null);
+                                    if (tag != null) {
+                                        Map<String, String> tagInfo = new HashMap<>();
+                                        tagInfo.put("tagId", tag.getTagId());
+                                        tagInfo.put("name", tag.getName());
+                                        orgTagDetails.add(tagInfo);
+                                    }
+                                });
+                    }
+                    
+                    userMap.put("orgTags", orgTagDetails);
+                    userMap.put("primaryOrg", user.getPrimaryOrg());
+                    userMap.put("status", user.getRole() == User.Role.USER ? 1 : 0);
+                    userMap.put("createdAt", user.getCreatedAt());
+                    userMap.put("usage", usageSnapshots.getOrDefault(
+                            String.valueOf(user.getId()),
+                            usageQuotaService.getSnapshot(String.valueOf(user.getId()))
+                    ));
+                    
+                    return userMap;
+                })
+                .collect(Collectors.toList());
+        
+        // 构建返回结果
+        Map<String, Object> result = new HashMap<>();
+        result.put("content", userList);
+        result.put("totalElements", userPage.getTotalElements());
+        result.put("totalPages", userPage.getTotalPages());
+        result.put("size", userPage.getSize());
+        result.put("number", userPage.getNumber() + 1); // 转换为从1开始的页码
+        
+        return result;
+    }
+
+    private boolean matchesUserListFilters(User user, String keyword, String orgTag, Integer status) {
+        if (orgTag != null && !orgTag.isEmpty()) {
+            if (user.getOrgTags() == null || user.getOrgTags().isEmpty()) {
+                return false;
+            }
+
+            Set<String> userTags = new HashSet<>(Arrays.asList(user.getOrgTags().split(",")));
+            if (!userTags.contains(orgTag)) {
+                return false;
+            }
+        }
+
+        if (keyword != null && !keyword.isEmpty() && !user.getUsername().contains(keyword)) {
+            return false;
+        }
+
+        if (status != null) {
+            return user.getRole() == (status == 1 ? User.Role.USER : User.Role.ADMIN);
+        }
+
+        return true;
     }
 
     private String resolveOrGenerateTagId(String tagId, String name) {

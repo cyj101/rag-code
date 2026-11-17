@@ -2,6 +2,9 @@ package cn.edu.sit.ragbackend.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import cn.edu.sit.ragbackend.service.ModelProviderConfigService;
+import cn.edu.sit.ragbackend.service.RateLimitService;
+import cn.edu.sit.ragbackend.service.UsageQuotaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -31,29 +34,27 @@ public class EmbeddingClient {
     @Value("${embedding.api.batch-size:100}")
     private int batchSize;
 
-    @Value("${embedding.api.url}")
-    private String apiUrl;
-
-    @Value("${embedding.api.key}")
-    private String apiKey;
-
-    @Value("${embedding.api.model}")
-    private String model;
-
-    @Value("${embedding.api.dimension}")
-    private Integer dimension;
-
     private static final Logger logger = LoggerFactory.getLogger(EmbeddingClient.class);
     private final ObjectMapper objectMapper;
+    private final RateLimitService rateLimitService;
+    private final UsageQuotaService usageQuotaService;
+    private final ModelProviderConfigService modelProviderConfigService;
 
-    public EmbeddingClient(ObjectMapper objectMapper) {
+    public EmbeddingClient(ObjectMapper objectMapper,
+                           RateLimitService rateLimitService,
+                           UsageQuotaService usageQuotaService,
+                           ModelProviderConfigService modelProviderConfigService) {
         this.objectMapper = objectMapper;
+        this.rateLimitService = rateLimitService;
+        this.usageQuotaService = usageQuotaService;
+        this.modelProviderConfigService = modelProviderConfigService;
     }
 
     @PostConstruct
     public void init() {
-        logger.info("EmbeddingClient 初始化 - 模型: {}, 批次大小: {}, 维度: {}, API地址: {}",
-                model, batchSize, dimension, apiUrl);
+        ModelProviderConfigService.ActiveProviderView provider = modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_EMBEDDING);
+        logger.info("EmbeddingClient 初始化 - Provider: {}, 模型: {}, 批次大小: {}, 维度: {}, API地址: {}",
+                provider.provider(), provider.model(), batchSize, provider.dimension(), provider.apiBaseUrl());
     }
 
     /**
@@ -83,11 +84,20 @@ public class EmbeddingClient {
             for (int start = 0; start < texts.size(); start += batchSize) {
                 int end = Math.min(start + batchSize, texts.size());
                 List<String> sub = texts.subList(start, end);
+                UsageQuotaService.TokenReservationBundle reservation = usageType == UsageType.QUERY
+                        ? rateLimitService.reserveEmbeddingQueryUsage(normalizedRequesterId, sub)
+                        : rateLimitService.reserveEmbeddingUploadUsage(normalizedRequesterId, sub);
                 logger.debug("调用向量 API, 批次: {}-{} (size={})", start, end - 1, sub.size());
-                String response = callApiOnce(sub);
-                EmbeddingApiResponse parsedResponse = parseEmbeddingResponse(response, sub);
-                all.addAll(parsedResponse.vectors());
-                totalTokens += parsedResponse.totalTokens();
+                try {
+                    String response = callApiOnce(sub);
+                    EmbeddingApiResponse parsedResponse = parseEmbeddingResponse(response, sub);
+                    usageQuotaService.settleReservation(reservation, parsedResponse.totalTokens());
+                    all.addAll(parsedResponse.vectors());
+                    totalTokens += parsedResponse.totalTokens();
+                } catch (Exception e) {
+                    usageQuotaService.abortReservation(reservation);
+                    throw e;
+                }
             }
             logger.info("成功生成向量，总数量: {}", all.size());
             return new EmbeddingUsageResult(all, totalTokens, currentModelVersion());
@@ -110,19 +120,20 @@ public class EmbeddingClient {
     }
 
     private String callApiOnce(List<String> batch) {
+        ModelProviderConfigService.ActiveProviderView provider = modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_EMBEDDING);
         Map<String, Object> requestBody = new HashMap<>();
-        requestBody.put("model", model);
+        requestBody.put("model", provider.model());
         requestBody.put("input", batch);
-        if (dimension != null) {
-            requestBody.put("dimension", dimension);
+        if (provider.dimension() != null) {
+            requestBody.put("dimension", provider.dimension());
         }
         requestBody.put("encoding_format", "float");
 
-        logger.debug("发送嵌入请求 - 模型: {}, 维度: {}, 批次大小: {}, 文本预览: {}",
-                model, dimension, batch.size(),
+        logger.debug("发送嵌入请求 - Provider: {}, 模型: {}, 维度: {}, 批次大小: {}, 文本预览: {}",
+                provider.provider(), provider.model(), provider.dimension(), batch.size(),
                 batch.isEmpty() ? "空" : batch.get(0).substring(0, Math.min(50, batch.get(0).length())) + "...");
 
-        return buildClient().post()
+        return buildClient(provider).post()
                 .uri("/embeddings")
                 .bodyValue(requestBody)
                 .retrieve()
@@ -134,14 +145,14 @@ public class EmbeddingClient {
                 .block(Duration.ofSeconds(30));
     }
 
-    private WebClient buildClient() {
+    private WebClient buildClient(ModelProviderConfigService.ActiveProviderView provider) {
         WebClient.Builder builder = WebClient.builder()
-                .baseUrl(apiUrl)
+                .baseUrl(provider.apiBaseUrl())
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 // WebClient 的默认缓冲区大小限制（256KB）, 这里调高到 16MB
                 .codecs(configurer -> configurer.defaultCodecs().maxInMemorySize(16 * 1024 * 1024));
-        if (apiKey != null && !apiKey.isBlank()) {
-            builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey);
+        if (provider.apiKey() != null && !provider.apiKey().isBlank()) {
+            builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + provider.apiKey());
         }
         return builder.build();
     }
@@ -152,7 +163,7 @@ public class EmbeddingClient {
         if (data == null || !data.isArray()) {
             throw new RuntimeException("API 响应格式错误: data 字段不存在或不是数组");
         }
-
+        
         List<float[]> vectors = new ArrayList<>();
         for (JsonNode item : data) {
             JsonNode embedding = item.get("embedding");
@@ -167,55 +178,12 @@ public class EmbeddingClient {
 
         JsonNode usage = jsonNode.path("usage");
         int totalTokens = usage.path("total_tokens").asInt(usage.path("input_tokens").asInt(0));
-        return new EmbeddingApiResponse(vectors, totalTokens > 0 ? totalTokens : estimateEmbeddingTokens(inputTexts));
+        return new EmbeddingApiResponse(vectors, totalTokens > 0 ? totalTokens : usageQuotaService.estimateEmbeddingTokens(inputTexts));
     }
 
     public String currentModelVersion() {
-        return "dashscope:" + model + ":" + dimension;
-    }
-
-    private int estimateEmbeddingTokens(List<String> texts) {
-        if (texts == null || texts.isEmpty()) {
-            return 0;
-        }
-
-        int total = 0;
-        for (String text : texts) {
-            total += estimateTextTokens(text) + 4;
-        }
-        return (int) Math.ceil(total * 1.15d);
-    }
-
-    private int estimateTextTokens(String text) {
-        if (text == null || text.isBlank()) {
-            return 0;
-        }
-
-        int ascii = 0;
-        int cjk = 0;
-        int other = 0;
-
-        for (int i = 0; i < text.length(); i++) {
-            char current = text.charAt(i);
-            if (Character.isWhitespace(current)) {
-                continue;
-            }
-
-            Character.UnicodeScript script = Character.UnicodeScript.of(current);
-            if (script == Character.UnicodeScript.HAN
-                    || script == Character.UnicodeScript.HIRAGANA
-                    || script == Character.UnicodeScript.KATAKANA
-                    || script == Character.UnicodeScript.HANGUL) {
-                cjk++;
-            } else if (current <= 0x7F) {
-                ascii++;
-            } else {
-                other++;
-            }
-        }
-
-        double estimated = ascii * 0.30d + cjk * 0.95d + other * 0.55d + 12;
-        return Math.max(1, (int) Math.ceil(estimated));
+        ModelProviderConfigService.ActiveProviderView provider = modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_EMBEDDING);
+        return provider.provider() + ":" + provider.model() + ":" + provider.dimension();
     }
 
     private record EmbeddingApiResponse(List<float[]> vectors, int totalTokens) {

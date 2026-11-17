@@ -38,6 +38,9 @@ public class ParseService {
     @Autowired
     private DocumentVectorRepository documentVectorRepository;
 
+    @Autowired
+    private UsageQuotaService usageQuotaService;
+
     @Value("${file.parsing.chunk-size}")
     private int chunkSize;
 
@@ -232,7 +235,7 @@ public class ParseService {
         private void processParentChunk() {
             List<String> childChunks = ParseService.this.splitTextIntoChunksWithSemantics(buffer.toString(), chunkSize);
             estimatedChunkCount += childChunks.size();
-            estimatedTokens += estimateEmbeddingTokens(childChunks);
+            estimatedTokens += usageQuotaService.estimateEmbeddingTokens(childChunks);
             buffer.setLength(0);
         }
 
@@ -302,7 +305,7 @@ public class ParseService {
 
                 List<String> childChunks = splitTextIntoChunksWithSemantics(pageText, chunkSize);
                 estimatedChunkCount += childChunks.size();
-                estimatedTokens += estimateEmbeddingTokens(childChunks);
+                estimatedTokens += usageQuotaService.estimateEmbeddingTokens(childChunks);
             }
 
             return new EmbeddingEstimate(estimatedTokens, estimatedChunkCount);
@@ -638,53 +641,6 @@ public class ParseService {
         }
 
         return chunks;
-    }
-
-    /**
-     * 估算一组文本的 Embedding token 数（沿用参考项目 UsageQuotaService 的纯算法，P3 不引入配额服务）。
-     */
-    private int estimateEmbeddingTokens(List<String> texts) {
-        if (texts == null || texts.isEmpty()) {
-            return 0;
-        }
-
-        int total = 0;
-        for (String text : texts) {
-            total += estimateTextTokens(text) + 4;
-        }
-        return (int) Math.ceil(total * 1.15d);
-    }
-
-    private int estimateTextTokens(String text) {
-        if (text == null || text.isBlank()) {
-            return 0;
-        }
-
-        int ascii = 0;
-        int cjk = 0;
-        int other = 0;
-
-        for (int i = 0; i < text.length(); i++) {
-            char current = text.charAt(i);
-            if (Character.isWhitespace(current)) {
-                continue;
-            }
-
-            Character.UnicodeScript script = Character.UnicodeScript.of(current);
-            if (script == Character.UnicodeScript.HAN
-                    || script == Character.UnicodeScript.HIRAGANA
-                    || script == Character.UnicodeScript.KATAKANA
-                    || script == Character.UnicodeScript.HANGUL) {
-                cjk++;
-            } else if (current <= 0x7F) {
-                ascii++;
-            } else {
-                other++;
-            }
-        }
-
-        double estimated = ascii * 0.30d + cjk * 0.95d + other * 0.55d + 12;
-        return Math.max(1, (int) Math.ceil(estimated));
     }
 
     public record EmbeddingEstimate(long estimatedTokens, int estimatedChunkCount) {

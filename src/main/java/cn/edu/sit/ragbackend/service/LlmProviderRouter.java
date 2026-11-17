@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import cn.edu.sit.ragbackend.config.AiProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
@@ -16,35 +15,27 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
-/**
- * LLM 提供方路由服务。
- * P4 阶段仅单 Provider（DeepSeek），配置直接读取 deepseek.api.*，不引入 DB 多 Provider 配置。
- */
 @Service
 public class LlmProviderRouter {
 
     private static final Logger logger = LoggerFactory.getLogger(LlmProviderRouter.class);
 
     private final AiProperties aiProperties;
-    private final WebClient webClient;
-    private final String model;
+    private final RateLimitService rateLimitService;
+    private final UsageQuotaService usageQuotaService;
+    private final ModelProviderConfigService modelProviderConfigService;
     private final ObjectMapper objectMapper;
 
     public LlmProviderRouter(AiProperties aiProperties,
-                             @Value("${deepseek.api.url}") String apiUrl,
-                             @Value("${deepseek.api.key}") String apiKey,
-                             @Value("${deepseek.api.model}") String model,
+                             RateLimitService rateLimitService,
+                             UsageQuotaService usageQuotaService,
+                             ModelProviderConfigService modelProviderConfigService,
                              ObjectMapper objectMapper) {
         this.aiProperties = aiProperties;
-        this.model = model;
+        this.rateLimitService = rateLimitService;
+        this.usageQuotaService = usageQuotaService;
+        this.modelProviderConfigService = modelProviderConfigService;
         this.objectMapper = objectMapper;
-
-        WebClient.Builder builder = WebClient.builder().baseUrl(apiUrl);
-        // 只有当 API key 不为空时才添加 Authorization header
-        if (apiKey != null && !apiKey.trim().isEmpty()) {
-            builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey);
-        }
-        this.webClient = builder.build();
     }
 
     public void streamResponse(String requesterId,
@@ -54,23 +45,50 @@ public class LlmProviderRouter {
                                Consumer<String> onChunk,
                                Consumer<Throwable> onError) {
 
-        Map<String, Object> request = buildRequest(userMessage, context, history);
+        ModelProviderConfigService.ActiveProviderView provider = modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_LLM);
+        Map<String, Object> request = buildRequest(provider.model(), userMessage, context, history);
+        @SuppressWarnings("unchecked")
+        List<Map<String, String>> messages = (List<Map<String, String>>) request.get("messages");
+        int estimatedPromptTokens = usageQuotaService.estimateChatTokens(messages);
+        int maxCompletionTokens = aiProperties.getGeneration().getMaxTokens() != null
+                ? aiProperties.getGeneration().getMaxTokens()
+                : 2000;
+        UsageQuotaService.TokenReservationBundle reservation = rateLimitService.reserveLlmUsage(
+                requesterId, estimatedPromptTokens, maxCompletionTokens);
+        StreamUsageTracker usageTracker = new StreamUsageTracker(reservation, estimatedPromptTokens);
 
-        webClient.post()
-                .uri("/chat/completions")
-                .contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(request)
-                .retrieve()
-                .bodyToFlux(String.class)
-                .subscribe(
-                        chunk -> processChunk(chunk, onChunk),
-                        onError,
-                        () -> {
-                        }
-                );
+        try {
+            buildClient(provider)
+                    .post()
+                    .uri("/chat/completions")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(request)
+                    .retrieve()
+                    .bodyToFlux(String.class)
+                    .subscribe(
+                            chunk -> processChunk(chunk, usageTracker, onChunk),
+                            error -> {
+                                settleUsage(usageTracker);
+                                onError.accept(error);
+                            },
+                            () -> settleUsage(usageTracker)
+                    );
+        } catch (Exception exception) {
+            usageQuotaService.abortReservation(reservation);
+            throw exception;
+        }
     }
 
-    private Map<String, Object> buildRequest(String userMessage,
+    private WebClient buildClient(ModelProviderConfigService.ActiveProviderView provider) {
+        WebClient.Builder builder = WebClient.builder().baseUrl(provider.apiBaseUrl());
+        if (provider.apiKey() != null && !provider.apiKey().isBlank()) {
+            builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + provider.apiKey());
+        }
+        return builder.build();
+    }
+
+    private Map<String, Object> buildRequest(String model,
+                                             String userMessage,
                                              String context,
                                              List<Map<String, String>> history) {
         Map<String, Object> request = new java.util.HashMap<>();
@@ -121,7 +139,7 @@ public class LlmProviderRouter {
         return messages;
     }
 
-    private void processChunk(String rawChunk, Consumer<String> onChunk) {
+    private void processChunk(String rawChunk, StreamUsageTracker usageTracker, Consumer<String> onChunk) {
         try {
             for (String chunk : extractPayloads(rawChunk)) {
                 if ("[DONE]".equals(chunk)) {
@@ -129,12 +147,19 @@ public class LlmProviderRouter {
                 }
 
                 JsonNode node = objectMapper.readTree(chunk);
+                JsonNode usageNode = node.path("usage");
+                if (usageNode.isObject()) {
+                    usageTracker.promptTokens = usageNode.path("prompt_tokens").asInt(usageTracker.promptTokens);
+                    usageTracker.completionTokens = usageNode.path("completion_tokens").asInt(usageTracker.completionTokens);
+                }
+
                 String content = node.path("choices")
                         .path(0)
                         .path("delta")
                         .path("content")
                         .asText("");
                 if (!content.isEmpty()) {
+                    usageTracker.responseContent.append(content);
                     onChunk.accept(content);
                 }
             }
@@ -167,5 +192,35 @@ public class LlmProviderRouter {
             payloads.add(trimmed);
         }
         return payloads;
+    }
+
+    private void settleUsage(StreamUsageTracker usageTracker) {
+        if (usageTracker == null || usageTracker.settled) {
+            return;
+        }
+
+        usageTracker.settled = true;
+        int actualPromptTokens = usageTracker.promptTokens > 0
+                ? usageTracker.promptTokens
+                : usageTracker.estimatedPromptTokens;
+        int actualCompletionTokens = usageTracker.completionTokens > 0
+                ? usageTracker.completionTokens
+                : usageQuotaService.estimateTextTokens(usageTracker.responseContent.toString());
+
+        usageQuotaService.settleReservation(usageTracker.reservation, actualPromptTokens + actualCompletionTokens);
+    }
+
+    private static final class StreamUsageTracker {
+        private final UsageQuotaService.TokenReservationBundle reservation;
+        private final int estimatedPromptTokens;
+        private final StringBuilder responseContent = new StringBuilder();
+        private volatile int promptTokens;
+        private volatile int completionTokens;
+        private volatile boolean settled;
+
+        private StreamUsageTracker(UsageQuotaService.TokenReservationBundle reservation, int estimatedPromptTokens) {
+            this.reservation = reservation;
+            this.estimatedPromptTokens = estimatedPromptTokens;
+        }
     }
 }

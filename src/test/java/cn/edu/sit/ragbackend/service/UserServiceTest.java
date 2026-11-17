@@ -36,6 +36,9 @@ class UserServiceTest {
     @Mock
     private InviteCodeService inviteCodeService;
 
+    @Mock
+    private OrgTagCacheService orgTagCacheService;
+
     @InjectMocks
     private UserService userService;
 

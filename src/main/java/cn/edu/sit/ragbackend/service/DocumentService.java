@@ -1,11 +1,9 @@
 package cn.edu.sit.ragbackend.service;
 
 import cn.edu.sit.ragbackend.model.FileUpload;
-import cn.edu.sit.ragbackend.model.OrganizationTag;
 import cn.edu.sit.ragbackend.model.User;
 import cn.edu.sit.ragbackend.repository.DocumentVectorRepository;
 import cn.edu.sit.ragbackend.repository.FileUploadRepository;
-import cn.edu.sit.ragbackend.repository.OrganizationTagRepository;
 import cn.edu.sit.ragbackend.repository.UserRepository;
 import io.minio.GetObjectArgs;
 import io.minio.GetPresignedObjectUrlArgs;
@@ -25,10 +23,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -47,7 +43,6 @@ public class DocumentService {
     private record InMemoryPdfPreviewCache(byte[] content, long expiresAtMillis) {}
 
     private static final Logger logger = LoggerFactory.getLogger(DocumentService.class);
-    private static final String DEFAULT_ORG_TAG = "DEFAULT";
     private static final String PDF_SINGLE_PAGE_CACHE_PREFIX = "preview:pdf:single-page:";
     private static final long PDF_SINGLE_PAGE_CACHE_TTL_MINUTES = 30;
     private static final long PDF_SINGLE_PAGE_CACHE_TTL_MILLIS = TimeUnit.MINUTES.toMillis(PDF_SINGLE_PAGE_CACHE_TTL_MINUTES);
@@ -66,7 +61,7 @@ public class DocumentService {
     private ElasticsearchService elasticsearchService;
 
     @Autowired
-    private OrganizationTagRepository organizationTagRepository;
+    private OrgTagCacheService orgTagCacheService;
 
     @Autowired
     private UserRepository userRepository;
@@ -230,7 +225,7 @@ public class DocumentService {
             User user = resolveUser(userId);
             String userDbId = String.valueOf(user.getId());
             
-            List<String> userEffectiveTags = computeEffectiveOrgTags(user);
+            List<String> userEffectiveTags = orgTagCacheService.getUserEffectiveOrgTags(user.getUsername());
             logger.debug("用户有效组织标签: {}", userEffectiveTags);
             
             // 使用有效标签查询文件
@@ -269,40 +264,6 @@ public class DocumentService {
         } catch (Exception e) {
             logger.error("获取用户上传的文件列表失败: userId={}", userId, e);
             throw new RuntimeException("获取用户上传的文件列表失败: " + e.getMessage(), e);
-        }
-    }
-
-    /**
-     * 计算用户有效组织标签（用户直接标签 + 递归父标签 + DEFAULT）。
-     * 沿用参考项目 OrgTagCacheService 的层级展开语义，P3 不引入其 Redis 缓存层。
-     */
-    private List<String> computeEffectiveOrgTags(User user) {
-        Set<String> effectiveTags = new HashSet<>();
-
-        if (user.getOrgTags() != null && !user.getOrgTags().isBlank()) {
-            for (String tagId : Arrays.asList(user.getOrgTags().split(","))) {
-                if (tagId != null && !tagId.isBlank()) {
-                    effectiveTags.add(tagId);
-                    collectParentTags(tagId, effectiveTags);
-                }
-            }
-        }
-
-        effectiveTags.add(DEFAULT_ORG_TAG);
-        return new ArrayList<>(effectiveTags);
-    }
-
-    private void collectParentTags(String tagId, Set<String> result) {
-        try {
-            OrganizationTag tag = organizationTagRepository.findByTagId(tagId).orElse(null);
-            if (tag != null && tag.getParentTag() != null && !tag.getParentTag().isEmpty()) {
-                String parentTagId = tag.getParentTag();
-                if (result.add(parentTagId)) {
-                    collectParentTags(parentTagId, result);
-                }
-            }
-        } catch (Exception e) {
-            logger.error("Error collecting parent tags for tag: {}", tagId, e);
         }
     }
 

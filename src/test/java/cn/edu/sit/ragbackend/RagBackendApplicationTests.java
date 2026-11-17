@@ -13,7 +13,8 @@ import org.springframework.test.context.TestPropertySource;
         "spring.datasource.password=",
         "spring.datasource.driver-class-name=org.h2.Driver",
         "elasticsearch.init.enabled=false",
-        "spring.kafka.bootstrap-servers=127.0.0.1:9092"
+        "spring.kafka.bootstrap-servers=127.0.0.1:9092",
+        "jwt.secret-key=m9pvAMJwWq65K+5GAyIrjTLCZLD1OYPKBlo5b3Y7fII="
 })
 class RagBackendApplicationTests
 {

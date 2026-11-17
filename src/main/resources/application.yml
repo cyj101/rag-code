@@ -133,3 +133,58 @@ file:
     parent-chunk-size: 1048576
     buffer-size: 8192
     max-memory-threshold: 0.8
+
+rate-limit:
+  register:
+    max: ${RATE_LIMIT_REGISTER_MAX:20}
+    window-seconds: ${RATE_LIMIT_REGISTER_WINDOW_SECONDS:600}
+  login:
+    max: ${RATE_LIMIT_LOGIN_MAX:30}
+    window-seconds: ${RATE_LIMIT_LOGIN_WINDOW_SECONDS:60}
+  chat-message:
+    max: ${RATE_LIMIT_CHAT_MESSAGE_MAX:30}
+    window-seconds: ${RATE_LIMIT_CHAT_MESSAGE_WINDOW_SECONDS:60}
+  llm-global-token:
+    minute-max: ${RATE_LIMIT_LLM_GLOBAL_MINUTE_MAX:120000}
+    minute-window-seconds: ${RATE_LIMIT_LLM_GLOBAL_MINUTE_WINDOW_SECONDS:60}
+    day-max: ${RATE_LIMIT_LLM_GLOBAL_DAY_MAX:8000000}
+    day-window-seconds: ${RATE_LIMIT_LLM_GLOBAL_DAY_WINDOW_SECONDS:86400}
+  embedding-upload-token:
+    minute-max: ${RATE_LIMIT_EMBEDDING_UPLOAD_MINUTE_MAX:200000}
+    minute-window-seconds: ${RATE_LIMIT_EMBEDDING_UPLOAD_MINUTE_WINDOW_SECONDS:60}
+    day-max: ${RATE_LIMIT_EMBEDDING_UPLOAD_DAY_MAX:20000000}
+    day-window-seconds: ${RATE_LIMIT_EMBEDDING_UPLOAD_DAY_WINDOW_SECONDS:86400}
+  embedding-query-request:
+    minute-max: ${RATE_LIMIT_EMBEDDING_QUERY_REQUEST_MINUTE_MAX:60}
+    minute-window-seconds: ${RATE_LIMIT_EMBEDDING_QUERY_REQUEST_MINUTE_WINDOW_SECONDS:60}
+    day-max: ${RATE_LIMIT_EMBEDDING_QUERY_REQUEST_DAY_MAX:5000}
+    day-window-seconds: ${RATE_LIMIT_EMBEDDING_QUERY_REQUEST_DAY_WINDOW_SECONDS:86400}
+  embedding-query-global-token:
+    minute-max: ${RATE_LIMIT_EMBEDDING_QUERY_GLOBAL_MINUTE_MAX:60000}
+    minute-window-seconds: ${RATE_LIMIT_EMBEDDING_QUERY_GLOBAL_MINUTE_WINDOW_SECONDS:60}
+    day-max: ${RATE_LIMIT_EMBEDDING_QUERY_GLOBAL_DAY_MAX:4000000}
+    day-window-seconds: ${RATE_LIMIT_EMBEDDING_QUERY_GLOBAL_DAY_WINDOW_SECONDS:86400}
+
+usage-quota:
+  # true=用户 Token 余额模式（充值后随对话/向量结算扣减）；false=每日配额重置模式
+  use-user-token-balance: ${USAGE_QUOTA_USE_USER_TOKEN_BALANCE:true}
+  retention-days: ${USAGE_QUOTA_RETENTION_DAYS:35}
+  llm:
+    enabled: ${USAGE_QUOTA_LLM_ENABLED:true}
+    day-max-tokens: ${USAGE_QUOTA_LLM_DAY_MAX_TOKENS:300000}
+    init-tokens: ${USAGE_QUOTA_LLM_INIT_TOKENS:10000}
+  embedding:
+    enabled: ${USAGE_QUOTA_EMBEDDING_ENABLED:true}
+    day-max-tokens: ${USAGE_QUOTA_EMBEDDING_DAY_MAX_TOKENS:1000000}
+    init-tokens: ${USAGE_QUOTA_EMBEDDING_INIT_TOKENS:10000}
+
+wx:
+  pay:
+    enable: ${WX_PAY_ENABLE:false}
+    appId: ${WX_PAY_APP_ID:}
+    merchantId: ${WX_PAY_MERCHANT_ID:}
+    privateKey: ${WX_PAY_PRIVATE_KEY:}
+    merchantSerialNumber: ${WX_PAY_MERCHANT_SERIAL_NUMBER:}
+    apiV3Key: ${WX_PAY_API_V3_KEY:}
+    payNotifyUrl: ${WX_PAY_NOTIFY_URL:http://localhost:8081/api/v1/recharge/pay-callback}
+    refundNotifyUrl: ${WX_PAY_REFUND_NOTIFY_URL:http://localhost:8081/api/v1/recharge/refund-callback}

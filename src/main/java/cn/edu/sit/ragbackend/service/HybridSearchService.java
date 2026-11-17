@@ -5,13 +5,11 @@ import co.elastic.clients.elasticsearch.core.SearchResponse;
 import cn.edu.sit.ragbackend.client.EmbeddingClient;
 import cn.edu.sit.ragbackend.entity.EsDocument;
 import cn.edu.sit.ragbackend.entity.SearchResult;
-import cn.edu.sit.ragbackend.model.FileUpload;
-import cn.edu.sit.ragbackend.model.OrganizationTag;
 import cn.edu.sit.ragbackend.model.User;
 import cn.edu.sit.ragbackend.exception.CustomException;
-import cn.edu.sit.ragbackend.repository.FileUploadRepository;
-import cn.edu.sit.ragbackend.repository.OrganizationTagRepository;
 import cn.edu.sit.ragbackend.repository.UserRepository;
+import cn.edu.sit.ragbackend.repository.FileUploadRepository;
+import cn.edu.sit.ragbackend.model.FileUpload;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,9 +17,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import co.elastic.clients.elasticsearch._types.query_dsl.Operator;
 
-import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.Set;
@@ -36,7 +32,6 @@ import java.util.stream.Collectors;
 public class HybridSearchService {
 
     private static final Logger logger = LoggerFactory.getLogger(HybridSearchService.class);
-    private static final String DEFAULT_ORG_TAG = "DEFAULT";
 
     @Autowired
     private ElasticsearchClient esClient;
@@ -51,7 +46,7 @@ public class HybridSearchService {
     private UserRepository userRepository;
 
     @Autowired
-    private OrganizationTagRepository organizationTagRepository;
+    private OrgTagCacheService orgTagCacheService;
 
     @Autowired
     private FileUploadRepository fileUploadRepository;
@@ -65,9 +60,9 @@ public class HybridSearchService {
      * @param topK   返回结果数量
      * @return 搜索结果列表
      */
-    public List<SearchResult>  searchWithPermission(String query, String userId, int topK) {
+    public List<SearchResult> searchWithPermission(String query, String userId, int topK) {
         logger.debug("开始带权限搜索，查询: {}, 用户ID: {}", query, userId);
-
+        
         try {
             // 获取用户有效的组织标签（包含层级关系）
             List<String> userEffectiveTags = getUserEffectiveOrgTags(userId);
@@ -139,14 +134,14 @@ public class HybridSearchService {
                         return s;
                     }, EsDocument.class);
 
-            logger.debug("Elasticsearch查询执行完成，命中数量: {}, 最大分数: {}",
+            logger.debug("Elasticsearch查询执行完成，命中数量: {}, 最大分数: {}", 
                 response.hits().total().value(), response.hits().maxScore());
 
             List<SearchResult> results = response.hits().hits().stream()
                     .map(hit -> {
                         assert hit.source() != null;
-                        logger.debug("搜索结果 - 文件: {}, 块: {}, 分数: {}, 内容: {}",
-                            hit.source().getFileMd5(), hit.source().getChunkId(), hit.score(),
+                        logger.debug("搜索结果 - 文件: {}, 块: {}, 分数: {}, 内容: {}", 
+                            hit.source().getFileMd5(), hit.source().getChunkId(), hit.score(), 
                             hit.source().getTextContent().substring(0, Math.min(50, hit.source().getTextContent().length())));
                         return new SearchResult(
                                 hit.source().getFileMd5(),
@@ -248,14 +243,14 @@ public class HybridSearchService {
                     EsDocument.class
             );
 
-            logger.debug("纯文本查询执行完成，命中数量: {}, 最大分数: {}",
+            logger.debug("纯文本查询执行完成，命中数量: {}, 最大分数: {}", 
                 response.hits().total().value(), response.hits().maxScore());
 
             List<SearchResult> results = response.hits().hits().stream()
                     .map(hit -> {
                         assert hit.source() != null;
-                        logger.debug("纯文本搜索结果 - 文件: {}, 块: {}, 分数: {}, 内容: {}",
-                            hit.source().getFileMd5(), hit.source().getChunkId(), hit.score(),
+                        logger.debug("纯文本搜索结果 - 文件: {}, 块: {}, 分数: {}, 内容: {}", 
+                            hit.source().getFileMd5(), hit.source().getChunkId(), hit.score(), 
                             hit.source().getTextContent().substring(0, Math.min(50, hit.source().getTextContent().length())));
                         return new SearchResult(
                                 hit.source().getFileMd5(),
@@ -293,7 +288,7 @@ public class HybridSearchService {
 
             // 生成查询向量
             final List<Float> queryVector = embedToVectorList(query, "system");
-
+            
             // 如果向量生成失败，仅使用文本匹配
             if (queryVector == null) {
                 logger.warn("向量生成失败，仅使用文本匹配进行搜索");
@@ -420,15 +415,31 @@ public class HybridSearchService {
             return null;
         }
     }
-
+    
     /**
      * 获取用户的有效组织标签（包含层级关系）
      */
     private List<String> getUserEffectiveOrgTags(String userId) {
         logger.debug("获取用户有效组织标签，用户ID: {}", userId);
         try {
-            User user = resolveUser(userId);
-            List<String> effectiveTags = computeEffectiveOrgTags(user);
+            // 获取用户名
+            User user;
+            try {
+                Long userIdLong = Long.parseLong(userId);
+                logger.debug("解析用户ID为Long: {}", userIdLong);
+                user = userRepository.findById(userIdLong)
+                    .orElseThrow(() -> new CustomException("User not found with ID: " + userId, HttpStatus.NOT_FOUND));
+                logger.debug("通过ID找到用户: {}", user.getUsername());
+            } catch (NumberFormatException e) {
+                // 如果userId不是数字格式，则假设它就是username
+                logger.debug("用户ID不是数字格式，作为用户名查找: {}", userId);
+                user = userRepository.findByUsername(userId)
+                    .orElseThrow(() -> new CustomException("User not found: " + userId, HttpStatus.NOT_FOUND));
+                logger.debug("通过用户名找到用户: {}", user.getUsername());
+            }
+            
+            // 通过orgTagCacheService获取用户的有效标签集合
+            List<String> effectiveTags = orgTagCacheService.getUserEffectiveOrgTags(user.getUsername());
             logger.debug("用户 {} 的有效组织标签: {}", user.getUsername(), effectiveTags);
             return effectiveTags;
         } catch (Exception e) {
@@ -443,59 +454,26 @@ public class HybridSearchService {
     private String getUserDbId(String userId) {
         logger.debug("获取用户数据库ID，用户ID: {}", userId);
         try {
-            User user = resolveUser(userId);
-            return user.getId().toString();
+            // 获取用户名
+            User user;
+            try {
+                Long userIdLong = Long.parseLong(userId);
+                logger.debug("解析用户ID为Long: {}", userIdLong);
+                user = userRepository.findById(userIdLong)
+                    .orElseThrow(() -> new CustomException("User not found with ID: " + userId, HttpStatus.NOT_FOUND));
+                logger.debug("通过ID找到用户: {}", user.getUsername());
+                return userIdLong.toString(); // 如果输入已经是数字ID，直接返回
+            } catch (NumberFormatException e) {
+                // 如果userId不是数字格式，则假设它就是username
+                logger.debug("用户ID不是数字格式，作为用户名查找: {}", userId);
+                user = userRepository.findByUsername(userId)
+                    .orElseThrow(() -> new CustomException("User not found: " + userId, HttpStatus.NOT_FOUND));
+                logger.debug("通过用户名找到用户: {}, ID: {}", user.getUsername(), user.getId());
+                return user.getId().toString(); // 返回用户的数据库ID
+            }
         } catch (Exception e) {
             logger.error("获取用户数据库ID失败: {}", e.getMessage(), e);
             throw new RuntimeException("获取用户数据库ID失败", e);
-        }
-    }
-
-    /**
-     * 解析用户：优先按数据库ID解析，数字格式失败时按用户名解析。
-     */
-    private User resolveUser(String userId) {
-        try {
-            Long userIdLong = Long.parseLong(userId);
-            return userRepository.findById(userIdLong)
-                    .orElseThrow(() -> new CustomException("User not found with ID: " + userId, HttpStatus.NOT_FOUND));
-        } catch (NumberFormatException e) {
-            return userRepository.findByUsername(userId)
-                    .orElseThrow(() -> new CustomException("User not found: " + userId, HttpStatus.NOT_FOUND));
-        }
-    }
-
-    /**
-     * 计算用户有效组织标签（用户直接标签 + 递归父标签 + DEFAULT）。
-     * 沿用 P3 DocumentService 的层级展开语义，去掉 OrgTagCacheService 的 Redis 缓存层。
-     */
-    private List<String> computeEffectiveOrgTags(User user) {
-        Set<String> effectiveTags = new HashSet<>();
-
-        if (user.getOrgTags() != null && !user.getOrgTags().isBlank()) {
-            for (String tagId : Arrays.asList(user.getOrgTags().split(","))) {
-                if (tagId != null && !tagId.isBlank()) {
-                    effectiveTags.add(tagId);
-                    collectParentTags(tagId, effectiveTags);
-                }
-            }
-        }
-
-        effectiveTags.add(DEFAULT_ORG_TAG);
-        return new ArrayList<>(effectiveTags);
-    }
-
-    private void collectParentTags(String tagId, Set<String> result) {
-        try {
-            OrganizationTag tag = organizationTagRepository.findByTagId(tagId).orElse(null);
-            if (tag != null && tag.getParentTag() != null && !tag.getParentTag().isEmpty()) {
-                String parentTagId = tag.getParentTag();
-                if (result.add(parentTagId)) {
-                    collectParentTags(parentTagId, result);
-                }
-            }
-        } catch (Exception e) {
-            logger.error("Error collecting parent tags for tag: {}", tagId, e);
         }
     }
 
@@ -508,7 +486,7 @@ public class HybridSearchService {
             Set<String> md5Set = results.stream()
                     .map(SearchResult::getFileMd5)
                     .collect(Collectors.toSet());
-            List<FileUpload> uploads = fileUploadRepository.findByFileMd5In(new ArrayList<>(md5Set));
+            List<FileUpload> uploads = fileUploadRepository.findByFileMd5In(new java.util.ArrayList<>(md5Set));
             Map<String, String> md5ToName = uploads.stream()
                     .collect(Collectors.toMap(FileUpload::getFileMd5, FileUpload::getFileName, (existing, replacement) -> existing));
             // 填充文件名

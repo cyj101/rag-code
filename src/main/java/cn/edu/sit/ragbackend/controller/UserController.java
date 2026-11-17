@@ -1,20 +1,31 @@
 package cn.edu.sit.ragbackend.controller;
 
 import cn.edu.sit.ragbackend.exception.CustomException;
+import cn.edu.sit.ragbackend.exception.RateLimitExceededException;
 import cn.edu.sit.ragbackend.model.User;
 import cn.edu.sit.ragbackend.repository.UserRepository;
+import cn.edu.sit.ragbackend.service.RateLimitService;
+import cn.edu.sit.ragbackend.service.UsageQuotaService;
 import cn.edu.sit.ragbackend.service.UserService;
+import cn.edu.sit.ragbackend.service.UserTokenService;
 import cn.edu.sit.ragbackend.utils.JwtUtils;
 import cn.edu.sit.ragbackend.utils.LogUtils;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.Builder;
+import lombok.Data;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 @RestController
 @RequestMapping("/api/v1/users")
@@ -29,12 +40,24 @@ public class UserController {
     @Autowired
     private UserRepository userRepository;
 
+    @Autowired
+    private RateLimitService rateLimitService;
+
+    @Autowired
+    private UsageQuotaService usageQuotaService;
+
+    @Autowired
+    private UserTokenService userTokenService;
+
     // 用户注册接口
     // 接收用户请求体中的用户名和密码，并调用用户服务进行注册
     @PostMapping("/register")
-    public ResponseEntity<?> register(@RequestBody UserRequest request) {
+    public ResponseEntity<?> register(@RequestBody UserRequest request, HttpServletRequest httpServletRequest) {
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("USER_REGISTER");
         try {
+            String clientIp = resolveClientIp(httpServletRequest);
+            rateLimitService.checkRegisterByIp(clientIp);
+
             if (request.username() == null || request.username().isEmpty() ||
                     request.password() == null || request.password().isEmpty()) {
                 LogUtils.logUserOperation("anonymous", "REGISTER", "validation", "FAILED_EMPTY_PARAMS");
@@ -47,6 +70,8 @@ public class UserController {
             monitor.end("注册成功");
             
             return ResponseEntity.ok(Map.of("code", 200, "message", "User registered successfully"));
+        } catch (RateLimitExceededException e) {
+            return buildRateLimitResponse(e);
         } catch (CustomException e) {
             LogUtils.logBusinessError("USER_REGISTER", request.username(), "用户注册失败: %s", e, e.getMessage());
             monitor.end("注册失败: " + e.getMessage());
@@ -61,9 +86,12 @@ public class UserController {
     // 用户登录接口
     // 验证用户身份并生成JWT令牌
     @PostMapping("/login")
-    public ResponseEntity<?> login(@RequestBody UserRequest request) {
+    public ResponseEntity<?> login(@RequestBody UserRequest request, HttpServletRequest httpServletRequest) {
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("USER_LOGIN");
         try {
+            String clientIp = resolveClientIp(httpServletRequest);
+            rateLimitService.checkLoginByIp(clientIp);
+
             if (request.username() == null || request.username().isEmpty() ||
                     request.password() == null || request.password().isEmpty()) {
                 LogUtils.logUserOperation("anonymous", "LOGIN", "validation", "FAILED_EMPTY_PARAMS");
@@ -85,6 +113,8 @@ public class UserController {
                 "token", token,
                 "refreshToken", refreshToken
             )));
+        } catch (RateLimitExceededException e) {
+            return buildRateLimitResponse(e);
         } catch (CustomException e) {
             LogUtils.logBusinessError("USER_LOGIN", request.username(), "登录失败: %s", e, e.getMessage());
             monitor.end("登录失败: " + e.getMessage());
@@ -94,6 +124,47 @@ public class UserController {
             monitor.end("登录异常: " + e.getMessage());
             return ResponseEntity.status(500).body(Map.of("code", 500, "message", "Internal server error"));
         }
+    }
+
+    private ResponseEntity<Map<String, Object>> buildRateLimitResponse(RateLimitExceededException exception) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of(
+                "code", 429,
+                "message", exception.getMessage(),
+                "retryAfterSeconds", exception.getRetryAfterSeconds()
+        ));
+    }
+
+    private String resolveClientIp(HttpServletRequest request) {
+        return firstUsableIp(
+                request.getHeader("CF-Connecting-IP"),
+                request.getHeader("True-Client-IP"),
+                extractForwardedForIp(request.getHeader("X-Forwarded-For")),
+                request.getHeader("X-Real-IP"),
+                request.getHeader("Proxy-Client-IP"),
+                request.getHeader("WL-Proxy-Client-IP"),
+                request.getRemoteAddr()
+        ).orElse("unknown");
+    }
+
+    private String extractForwardedForIp(String xForwardedFor) {
+        if (xForwardedFor == null || xForwardedFor.isBlank()) {
+            return null;
+        }
+        return Arrays.stream(xForwardedFor.split(","))
+                .map(String::trim)
+                .filter(this::isUsableIp)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private Optional<String> firstUsableIp(String... candidates) {
+        return Arrays.stream(candidates)
+                .filter(this::isUsableIp)
+                .findFirst();
+    }
+
+    private boolean isUsableIp(String ip) {
+        return ip != null && !ip.isBlank() && !"unknown".equalsIgnoreCase(ip);
     }
 
     // 获取当前用户信息
@@ -218,6 +289,65 @@ public class UserController {
         }
     }
 
+    @GetMapping("/usage")
+    public ResponseEntity<?> getCurrentUserUsage(@RequestHeader("Authorization") String token) {
+        String username = null;
+        try {
+            username = jwtUtils.extractUsernameFromToken(token.replace("Bearer ", ""));
+            if (username == null || username.isEmpty()) {
+                throw new CustomException("Invalid token", HttpStatus.UNAUTHORIZED);
+            }
+
+            User user = userRepository.findByUsername(username)
+                    .orElseThrow(() -> new CustomException("User not found", HttpStatus.NOT_FOUND));
+
+            return ResponseEntity.ok(Map.of(
+                    "code", 200,
+                    "message", "Get user usage successful",
+                    "data", usageQuotaService.getSnapshot(String.valueOf(user.getId()))
+            ));
+        } catch (CustomException e) {
+            return ResponseEntity.status(e.getStatus()).body(Map.of("code", e.getStatus().value(), "message", e.getMessage()));
+        } catch (Exception e) {
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("code", 500, "message", "Failed to get usage: " + e.getMessage()));
+        }
+    }
+
+    // 获取当前用户组织标签信息 (供上传文件时使用)
+    @GetMapping("/upload-orgs")
+    public ResponseEntity<?> getUploadOrgTags(@RequestAttribute("userId") String userId) {
+        LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("GET_UPLOAD_ORG_TAGS");
+        try {
+            LogUtils.logBusiness("GET_UPLOAD_ORG_TAGS", userId, "获取用户上传组织标签信息");
+            
+            // 获取用户所有组织标签
+            List<String> orgTags = Arrays.asList(userService.getUserOrgTags(userId).get("orgTags").toString().split(","));
+            // 获取用户主组织标签
+            String primaryOrg = userService.getUserPrimaryOrg(userId);
+            
+            Map<String, Object> responseData = new HashMap<>();
+            responseData.put("orgTags", orgTags);
+            responseData.put("primaryOrg", primaryOrg);
+            
+            LogUtils.logUserOperation(userId, "GET_UPLOAD_ORG_TAGS", "upload_organizations", "SUCCESS");
+            monitor.end("获取上传组织标签成功");
+            
+            return ResponseEntity.ok(Map.of(
+                "code", 200, 
+                "message", "获取用户上传组织标签成功", 
+                "data", responseData
+            ));
+        } catch (Exception e) {
+            LogUtils.logBusinessError("GET_UPLOAD_ORG_TAGS", userId, "获取用户上传组织标签失败: %s", e, e.getMessage());
+            monitor.end("获取上传组织标签失败: " + e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of(
+                "code", 500, 
+                "message", "获取用户上传组织标签失败: " + e.getMessage()
+            ));
+        }
+    }
+
     // 用户登出接口
     @PostMapping("/logout")
     public ResponseEntity<?> logout(@RequestHeader("Authorization") String token) {
@@ -288,6 +418,68 @@ public class UserController {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("code", 500, "message", "Internal server error"));
         }
     }
+
+    /**
+     * 查询用户 Token 记录列表（分页）
+     */
+    @GetMapping("/token-records")
+    public ResponseEntity<?> getTokenRecords(
+            @RequestHeader("Authorization") String token,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size) {
+        LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("GET_TOKEN_RECORDS");
+        String userId = null;
+        try {
+            userId = jwtUtils.extractUserIdFromToken(token.replace("Bearer ", ""));
+            if (userId == null || userId.isEmpty()) {
+                LogUtils.logUserOperation("anonymous", "GET_TOKEN_RECORDS", "token_validation", "FAILED_INVALID_TOKEN");
+                monitor.end("查询 Token 记录失败：无效 token");
+                throw new CustomException("Invalid token", HttpStatus.UNAUTHORIZED);
+            }
+
+            var records = userTokenService.getUserTokenRecords(userId, page, size);
+            var recordPage = records.map(record -> UserTokenRecordDTO.builder()
+                    .id(record.getId())
+                    .recordDate(record.getRecordDate())
+                    .tokenType(record.getTokenType().name())
+                    .changeType(record.getChangeType().name())
+                    .amount(record.getAmount())
+                    .balanceBefore(record.getBalanceBefore())
+                    .balanceAfter(record.getBalanceAfter())
+                    .reason(record.getReason())
+                    .remark(record.getRemark())
+                    .createdAt(record.getCreatedAt())
+                    .requestCount(record.getRequestCount())
+                    .build());
+
+            Map<String, Object> responseData = new HashMap<>();
+            responseData.put("content", recordPage.getContent());
+            responseData.put("totalElements", recordPage.getTotalElements());
+            responseData.put("totalPages", recordPage.getTotalPages());
+            responseData.put("number", recordPage.getNumber());
+            responseData.put("size", recordPage.getSize());
+            responseData.put("first", recordPage.isFirst());
+            responseData.put("last", recordPage.isLast());
+            responseData.put("empty", recordPage.isEmpty());
+
+            LogUtils.logUserOperation(userId, "GET_TOKEN_RECORDS", "token_records_query", "SUCCESS");
+            monitor.end("查询 Token 记录成功");
+
+            return ResponseEntity.ok(Map.of(
+                    "code", 200,
+                    "message", "Get token records successful",
+                    "data", responseData
+            ));
+        } catch (CustomException e) {
+            LogUtils.logBusinessError("GET_TOKEN_RECORDS", userId, "查询 Token 记录失败：%s", e, e.getMessage());
+            monitor.end("查询 Token 记录失败：" + e.getMessage());
+            return ResponseEntity.status(e.getStatus()).body(Map.of("code", e.getStatus().value(), "message", e.getMessage()));
+        } catch (Exception e) {
+            LogUtils.logBusinessError("GET_TOKEN_RECORDS", userId, "查询 Token 记录异常：%s", e, e.getMessage());
+            monitor.end("查询 Token 记录异常：" + e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("code", 500, "message", "Internal server error"));
+        }
+    }
 }
 
 // 用户请求记录类
@@ -295,3 +487,63 @@ record UserRequest(String username, String password, String inviteCode) {}
 
 // 主组织标签请求记录类
 record PrimaryOrgRequest(String primaryOrg) {}
+
+@Data
+@Builder
+class UserTokenRecordDTO {
+
+    /**
+     * 记录 ID
+     */
+    private Long id;
+
+    /**
+     * 记录日期
+     */
+    private LocalDate recordDate;
+
+    /**
+     * Token 类型：LLM 或 EMBEDDING
+     */
+    private String tokenType;
+
+    /**
+     * 变动类型：INCREASE（增加）或 CONSUME（消耗）
+     */
+    private String changeType;
+
+    /**
+     * 变动数量
+     */
+    private Long amount;
+
+    /**
+     * 变动前的余额
+     */
+    private Long balanceBefore;
+
+    /**
+     * 变动后的余额
+     */
+    private Long balanceAfter;
+
+    /**
+     * 变动原因描述
+     */
+    private String reason;
+
+    /**
+     * 备注信息
+     */
+    private String remark;
+
+    /**
+     * 创建时间
+     */
+    private LocalDateTime createdAt;
+
+    /**
+     * 请求次数
+     */
+    private Long requestCount;
+}
