@@ -15,7 +15,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import co.elastic.clients.elasticsearch._types.FieldValue;
 import co.elastic.clients.elasticsearch._types.query_dsl.Operator;
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 
 import java.util.Collections;
 import java.util.List;
@@ -62,62 +64,52 @@ public class HybridSearchService {
      */
     public List<SearchResult> searchWithPermission(String query, String userId, int topK) {
         logger.debug("开始带权限搜索，查询: {}, 用户ID: {}", query, userId);
-        
+
+        // 先解析用户身份与有效组织标签；解析失败时拒绝搜索（fail-closed），不进入任何无过滤召回
+        final String userDbId;
+        final List<String> userEffectiveTags;
         try {
-            // 获取用户有效的组织标签（包含层级关系）
-            List<String> userEffectiveTags = getUserEffectiveOrgTags(userId);
-            logger.debug("用户 {} 的有效组织标签: {}", userId, userEffectiveTags);
+            userEffectiveTags = getUserEffectiveOrgTags(userId);
+            userDbId = getUserDbId(userId);
+        } catch (Exception e) {
+            logger.error("解析用户权限失败，拒绝搜索: userId={}", userId, e);
+            return Collections.emptyList();
+        }
+        logger.debug("用户 {} 的数据库ID: {}, 有效组织标签: {}", userId, userDbId, userEffectiveTags);
 
-            // 获取用户的数据库ID用于权限过滤
-            String userDbId = getUserDbId(userId);
-            logger.debug("用户 {} 的数据库ID: {}", userId, userDbId);
+        // 统一构造权限过滤条件：本人 OR 公开 OR 所属组织（含层级继承后的有效标签）
+        Query permissionFilter = buildPermissionFilter(userDbId, userEffectiveTags);
 
-            // 生成查询向量
-            final List<Float> queryVector = embedToVectorList(query, userId);
+        // 生成查询向量
+        final List<Float> queryVector = embedToVectorList(query, userId);
 
-            // 如果向量生成失败，仅使用文本匹配
-            if (queryVector == null) {
-                logger.warn("向量生成失败，仅使用文本匹配进行搜索");
-                return textOnlySearchWithPermission(query, userDbId, userEffectiveTags, topK);
-            }
+        // 如果向量生成失败，仅使用文本匹配（仍带权限过滤）
+        if (queryVector == null) {
+            logger.warn("向量生成失败，仅使用文本匹配进行搜索");
+            return textOnlySearchWithPermission(query, permissionFilter, topK);
+        }
 
-            logger.debug("向量生成成功，开始执行混合搜索 KNN");
+        logger.debug("向量生成成功，开始执行混合搜索 KNN");
 
+        try {
             SearchResponse<EsDocument> response = esClient.search(s -> {
                         s.index("knowledge_base");
-                        // KNN 召回
                         int recallK = topK * 30; // KNN 召回窗口
+                        // KNN 召回：权限过滤放在 knn 内部做预过滤，保证返回的候选都满足本人/公开/组织规则
                         s.knn(kn -> kn
                                 .field("vector")
                                 .queryVector(queryVector)
                                 .k(recallK)
                                 .numCandidates(recallK)
+                                .filter(permissionFilter)
                         );
-                        // 必须命中关键词 + 权限过滤
+                        // 关键词召回分支：命中关键词 + 权限过滤；语义召回由上面的 knn 分支承担，不要求命中关键词
                         s.query(q -> q.bool(b -> b
                                 .must(mst -> mst.match(m -> m.field("textContent").query(query)))
-                                .filter(f -> f.bool(bf -> bf
-                                        // 条件1: 用户可访问自己的文档
-                                        .should(s1 -> s1.term(t -> t.field("userId").value(userDbId)))
-                                        // 条件2: 公开文档
-                                        .should(s2 -> s2.term(t -> t.field("public").value(true)))
-                                        // 条件3: 组织标签
-                                        .should(s3 -> {
-                                            if (userEffectiveTags.isEmpty()) {
-                                                return s3.matchNone(mn -> mn);
-                                            } else if (userEffectiveTags.size() == 1) {
-                                                return s3.term(t -> t.field("orgTag").value(userEffectiveTags.get(0)));
-                                            } else {
-                                                return s3.bool(inner -> {
-                                                    userEffectiveTags.forEach(tag -> inner.should(sh2 -> sh2.term(t -> t.field("orgTag").value(tag))));
-                                                    return inner;
-                                                });
-                                            }
-                                        })
-                                ))
+                                .filter(permissionFilter)
                         ));
 
-                        // 第二阶段 BM25 rescore
+                        // 第二阶段 BM25 rescore（仅对已召回、已过滤的候选重新打分，不引入未授权文档）
                         s.rescore(r -> r
                                 .windowSize(recallK)
                                 .query(rq -> rq
@@ -165,10 +157,10 @@ public class HybridSearchService {
             return results;
         } catch (Exception e) {
             logger.error("带权限的搜索失败", e);
-            // 发生异常时尝试使用纯文本搜索作为后备方案
+            // 发生异常时尝试使用纯文本搜索作为后备方案（仍带同一权限过滤）
             try {
                 logger.info("尝试使用纯文本搜索作为后备方案");
-                return textOnlySearchWithPermission(query, getUserDbId(userId), getUserEffectiveOrgTags(userId), topK);
+                return textOnlySearchWithPermission(query, permissionFilter, topK);
             } catch (Exception fallbackError) {
                 logger.error("后备搜索也失败", fallbackError);
                 return Collections.emptyList();
@@ -179,9 +171,9 @@ public class HybridSearchService {
     /**
      * 仅使用文本匹配的带权限搜索方法
      */
-    private List<SearchResult> textOnlySearchWithPermission(String query, String userDbId, List<String> userEffectiveTags, int topK) {
+    private List<SearchResult> textOnlySearchWithPermission(String query, Query permissionFilter, int topK) {
         try {
-            logger.debug("开始执行纯文本搜索，用户数据库ID: {}, 标签: {}", userDbId, userEffectiveTags);
+            logger.debug("开始执行带权限的纯文本搜索");
 
             SearchResponse<EsDocument> response = esClient.search(s -> s
                     .index("knowledge_base")
@@ -195,47 +187,7 @@ public class HybridSearchService {
                                             )
                                     )
                                     // 权限过滤
-                                    .filter(f -> f
-                                            .bool(bf -> bf
-                                                    // 条件1: 用户可以访问自己的文档
-                                                    .should(s1 -> s1
-                                                            .term(t -> t
-                                                                    .field("userId")
-                                                                    .value(userDbId)
-                                                            )
-                                                    )
-                                                    // 条件2: 用户可以访问公开的文档
-                                                    .should(s2 -> s2
-                                                            .term(t -> t
-                                                                    .field("public")
-                                                                    .value(true)
-                                                            )
-                                                    )
-                                                    // 条件3: 用户可以访问其所属组织的文档（包含层级关系）
-                                                    .should(s3 -> {
-                                                        if (userEffectiveTags.isEmpty()) {
-                                                            return s3.matchNone(mn -> mn);
-                                                        } else if (userEffectiveTags.size() == 1) {
-                                                            // 单个标签使用 term 查询
-                                                            return s3.term(t -> t
-                                                                    .field("orgTag")
-                                                                    .value(userEffectiveTags.get(0))
-                                                            );
-                                                        } else {
-                                                            // 多个标签使用 bool should 组合多个 term 查询
-                                                            return s3.bool(innerBool -> {
-                                                                userEffectiveTags.forEach(tag ->
-                                                                        innerBool.should(sh -> sh.term(t -> t
-                                                                                .field("orgTag")
-                                                                                .value(tag)
-                                                                        ))
-                                                                );
-                                                                return innerBool;
-                                                            });
-                                                        }
-                                                    })
-                                            )
-                                    )
+                                    .filter(permissionFilter)
                             )
                     )
                     .minScore(0.3d)
@@ -279,20 +231,20 @@ public class HybridSearchService {
     }
 
     /**
-     * 原始搜索方法，不包含权限过滤，保留向后兼容性
+     * 无身份/匿名搜索：仅返回公开文档，不返回任何私有或组织内文档。
      */
     public List<SearchResult> search(String query, int topK) {
+        Query publicOnlyFilter = buildPublicOnlyFilter();
         try {
-            logger.debug("开始混合检索，查询: {}, topK: {}", query, topK);
-            logger.warn("使用了没有权限过滤的搜索方法，建议使用 searchWithPermission 方法");
+            logger.debug("开始公开文档混合检索，查询: {}, topK: {}", query, topK);
 
             // 生成查询向量
             final List<Float> queryVector = embedToVectorList(query, "system");
             
-            // 如果向量生成失败，仅使用文本匹配
+            // 如果向量生成失败，仅使用文本匹配（仍仅公开文档）
             if (queryVector == null) {
-                logger.warn("向量生成失败，仅使用文本匹配进行搜索");
-                return textOnlySearch(query, topK);
+                logger.warn("向量生成失败，仅使用文本匹配进行公开文档搜索");
+                return textOnlySearch(query, publicOnlyFilter, topK);
             }
 
             SearchResponse<EsDocument> response = esClient.search(s -> {
@@ -303,10 +255,14 @@ public class HybridSearchService {
                                 .queryVector(queryVector)
                                 .k(recallK)
                                 .numCandidates(recallK)
+                                .filter(publicOnlyFilter)
                         );
 
-                        // 过滤仅保留包含关键词的文本
-                        s.query(q -> q.match(m -> m.field("textContent").query(query)));
+                        // 关键词召回分支：命中关键词 + 仅公开文档
+                        s.query(q -> q.bool(b -> b
+                                .must(mst -> mst.match(m -> m.field("textContent").query(query)))
+                                .filter(publicOnlyFilter)
+                        ));
 
                         // rescore BM25
                         s.rescore(r -> r
@@ -325,7 +281,7 @@ public class HybridSearchService {
                         return s;
                     }, EsDocument.class);
 
-            return response.hits().hits().stream()
+            List<SearchResult> results = response.hits().hits().stream()
                     .map(hit -> {
                         assert hit.source() != null;
                         return new SearchResult(
@@ -333,9 +289,9 @@ public class HybridSearchService {
                                 hit.source().getChunkId(),
                                 hit.source().getTextContent(),
                                 hit.score(),
-                                null,
-                                null,
-                                false,
+                                hit.source().getUserId(),
+                                hit.source().getOrgTag(),
+                                hit.source().isPublic(),
                                 null,
                                 hit.source().getPageNumber(),
                                 hit.source().getAnchorText(),
@@ -344,12 +300,14 @@ public class HybridSearchService {
                         );
                     })
                     .toList();
+            attachFileNames(results);
+            return results;
         } catch (Exception e) {
             logger.error("搜索失败", e);
-            // 发生异常时尝试使用纯文本搜索作为后备方案
+            // 发生异常时尝试使用纯文本搜索作为后备方案（仍仅公开文档）
             try {
                 logger.info("尝试使用纯文本搜索作为后备方案");
-                return textOnlySearch(query, topK);
+                return textOnlySearch(query, publicOnlyFilter, topK);
             } catch (Exception fallbackError) {
                 logger.error("后备搜索也失败", fallbackError);
                 throw new RuntimeException("搜索完全失败", fallbackError);
@@ -358,22 +316,27 @@ public class HybridSearchService {
     }
 
     /**
-     * 仅使用文本匹配的搜索方法
+     * 仅使用文本匹配的搜索方法（仅公开文档）
      */
-    private List<SearchResult> textOnlySearch(String query, int topK) throws Exception {
+    private List<SearchResult> textOnlySearch(String query, Query publicOnlyFilter, int topK) throws Exception {
         SearchResponse<EsDocument> response = esClient.search(s -> s
                 .index("knowledge_base")
                 .query(q -> q
-                        .match(m -> m
-                                .field("textContent")
-                                .query(query)
+                        .bool(b -> b
+                                .must(m -> m
+                                        .match(ma -> ma
+                                                .field("textContent")
+                                                .query(query)
+                                        )
+                                )
+                                .filter(publicOnlyFilter)
                         )
                 )
                 .size(topK),
                 EsDocument.class
         );
 
-        return response.hits().hits().stream()
+        List<SearchResult> results = response.hits().hits().stream()
                 .map(hit -> {
                     assert hit.source() != null;
                     return new SearchResult(
@@ -381,9 +344,9 @@ public class HybridSearchService {
                             hit.source().getChunkId(),
                             hit.source().getTextContent(),
                             hit.score(),
-                            null,
-                            null,
-                            false,
+                            hit.source().getUserId(),
+                            hit.source().getOrgTag(),
+                            hit.source().isPublic(),
                             null,
                             hit.source().getPageNumber(),
                             hit.source().getAnchorText(),
@@ -392,6 +355,33 @@ public class HybridSearchService {
                     );
                 })
                 .toList();
+        attachFileNames(results);
+        return results;
+    }
+
+    /**
+     * 构造权限过滤条件：本人 OR 公开 OR 所属组织（含层级继承后的有效标签）。
+     * 至少满足一项才放行，避免空条件退化成无条件召回。
+     */
+    private Query buildPermissionFilter(String userDbId, List<String> userEffectiveTags) {
+        return Query.of(q -> q.bool(b -> {
+            b.should(s -> s.term(t -> t.field("userId").value(userDbId)));
+            b.should(s -> s.term(t -> t.field("public").value(true)));
+            if (userEffectiveTags != null && !userEffectiveTags.isEmpty()) {
+                b.should(s -> s.terms(t -> t.field("orgTag")
+                        .terms(tv -> tv.value(userEffectiveTags.stream()
+                                .map(FieldValue::of)
+                                .toList()))));
+            }
+            return b.minimumShouldMatch("1");
+        }));
+    }
+
+    /**
+     * 构造仅公开文档的过滤条件。
+     */
+    private Query buildPublicOnlyFilter() {
+        return Query.of(q -> q.term(t -> t.field("public").value(true)));
     }
 
     /**

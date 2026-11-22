@@ -48,6 +48,9 @@ management:
   endpoint:
     health:
       show-details: always
+  health:
+    elasticsearch:
+      enabled: false
 
 jwt:
   # 必须是 Base64 编码字符串
