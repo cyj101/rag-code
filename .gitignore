@@ -39,5 +39,10 @@ build/
 ### Project secrets & local data ###
 .env
 logs/
-scripts/
-docs/
+eval-reports/
+/scripts/
+/docs/
+/eval/rag-baseline/results/
+/eval/rag-baseline/loaded_documents.json
+__pycache__/
+*.pyc

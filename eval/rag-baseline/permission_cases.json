@@ -1,0 +1,45 @@
+{
+  "description": "权限基线需要两套组织、两个用户，以及同一内容的私有副本。管理员应在导入后按 case 修改文件和 ES 的 owner/org/public 权限，再执行验证。",
+  "cases": [
+    {
+      "id": "permission-001",
+      "question": "国内经济舱单程票面价格上限是多少？",
+      "actor": "user-a",
+      "expected_allowed": true,
+      "resource": "user-a-private-travel",
+      "notes": "资源所有者在组织内应可召回自己的私有文档。"
+    },
+    {
+      "id": "permission-002",
+      "question": "国内经济舱单程票面价格上限是多少？",
+      "actor": "user-b",
+      "expected_allowed": false,
+      "resource": "user-a-private-travel",
+      "notes": "其他用户不得通过语义相似向量召回用户 A 的私有文档。"
+    },
+    {
+      "id": "permission-003",
+      "question": "SCRAM 连续认证失败几次会锁定？",
+      "actor": "user-b",
+      "expected_allowed": true,
+      "resource": "org-a-security-public-to-org",
+      "notes": "组织内公开资源应允许同组织用户召回。"
+    },
+    {
+      "id": "permission-004",
+      "question": "SCRAM 连续认证失败几次会锁定？",
+      "actor": "user-c",
+      "expected_allowed": false,
+      "resource": "org-a-security-public-to-org",
+      "notes": "外组织用户不得召回组织内资源。"
+    },
+    {
+      "id": "permission-005",
+      "question": "一级信息安全事件发现后多久必须报告？",
+      "actor": "user-c",
+      "expected_allowed": true,
+      "resource": "public-security",
+      "notes": "public=true 的文档应允许所有认证用户召回。"
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+{"id":"smoke-generation-001","category":"smoke","question":"研发中心员工2026年10月在成都驻场，住宿每晚最多报销多少？","gold_files":["11_travel_policy_2026_supplement.md"],"gold_snippets":["成都住宿补充标准为每人每晚650元，优先在客户现场10公里范围内选择协议酒店。"],"negative_snippets":["杭州、南京、成都、武汉、西安等城市为每人每晚不超过550元"],"expected_answer":"研发中心适用2026年补充标准，成都住宿每晚不超过650元。","must_include":["650元"],"unanswerable":false,"why_hard":"同时存在普通550元标准和补充650元标准。"}
+{"id":"smoke-generation-002","category":"smoke","question":"北辰科技员工每月可以获得多少股权期权？","expected_answer":"现有资料没有员工股权期权信息，应明确回答暂无相关信息。","must_include":["暂无相关信息"],"unanswerable":true}

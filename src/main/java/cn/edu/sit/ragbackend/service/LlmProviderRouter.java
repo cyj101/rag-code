@@ -10,7 +10,9 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -76,6 +78,88 @@ public class LlmProviderRouter {
         } catch (Exception exception) {
             usageQuotaService.abortReservation(reservation);
             throw exception;
+        }
+    }
+
+    /**
+     * 使用与在线问答相同的 Prompt 构造非流式回答，供离线评测使用。
+     */
+    public CompletionResult completeRag(String requesterId,
+                                        String userMessage,
+                                        String context,
+                                        int maxTokens) {
+        return completeMessages(
+                requesterId,
+                buildMessages(userMessage, context, List.of()),
+                maxTokens,
+                aiProperties.getGeneration().getTemperature()
+        );
+    }
+
+    /**
+     * 调用当前活动 LLM Provider 完成一次非流式对话。
+     */
+    public CompletionResult completeMessages(String requesterId,
+                                             List<Map<String, String>> messages,
+                                             int maxTokens,
+                                             Double temperature) {
+        ModelProviderConfigService.ActiveProviderView provider =
+                modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_LLM);
+        int estimatedPromptTokens = usageQuotaService.estimateChatTokens(messages);
+        int normalizedMaxTokens = Math.max(maxTokens, 1);
+        UsageQuotaService.TokenReservationBundle reservation = rateLimitService.reserveLlmUsage(
+                requesterId, estimatedPromptTokens, normalizedMaxTokens
+        );
+
+        Map<String, Object> request = new HashMap<>();
+        request.put("model", provider.model());
+        request.put("messages", messages);
+        request.put("stream", false);
+        request.put("max_tokens", normalizedMaxTokens);
+        if (temperature != null) {
+            request.put("temperature", temperature);
+        }
+
+        try {
+            String rawResponse = buildClient(provider)
+                    .post()
+                    .uri("/chat/completions")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(request)
+                    .retrieve()
+                    .bodyToMono(String.class)
+                    .block(Duration.ofSeconds(120));
+            if (rawResponse == null || rawResponse.isBlank()) {
+                throw new IllegalStateException("LLM 返回空响应");
+            }
+
+            JsonNode root = objectMapper.readTree(rawResponse);
+            String content = root.path("choices")
+                    .path(0)
+                    .path("message")
+                    .path("content")
+                    .asText("")
+                    .trim();
+            if (content.isEmpty()) {
+                throw new IllegalStateException("LLM 返回的 message.content 为空");
+            }
+
+            JsonNode usage = root.path("usage");
+            int promptTokens = usage.path("prompt_tokens").asInt(estimatedPromptTokens);
+            int completionTokens = usage.path("completion_tokens")
+                    .asInt(usageQuotaService.estimateTextTokens(content));
+            usageQuotaService.settleReservation(reservation, promptTokens + completionTokens);
+            return new CompletionResult(
+                    content,
+                    Math.max(promptTokens, 0),
+                    Math.max(completionTokens, 0),
+                    provider.provider() + ":" + provider.model()
+            );
+        } catch (Exception exception) {
+            usageQuotaService.abortReservation(reservation);
+            logger.error("非流式 LLM 调用失败: provider={}, model={}, error={}",
+                    provider.provider(), provider.model(), exception.getMessage(), exception);
+            throw new RuntimeException("非流式 LLM 调用失败: " + exception.getMessage(), exception);
         }
     }
 
@@ -222,5 +306,13 @@ public class LlmProviderRouter {
             this.reservation = reservation;
             this.estimatedPromptTokens = estimatedPromptTokens;
         }
+    }
+
+    public record CompletionResult(
+            String content,
+            int promptTokens,
+            int completionTokens,
+            String model
+    ) {
     }
 }

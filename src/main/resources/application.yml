@@ -130,6 +130,15 @@ ai:
     max-tokens: ${AI_GENERATION_MAX_TOKENS:2000}
     top-p: ${AI_GENERATION_TOP_P:0.9}
 
+eval:
+  # 离线 RAG 评测：检索 + 生成 + LLM 评委 + 自动归因
+  output-dir: ${EVAL_OUTPUT_DIR:eval-reports}
+  max-cases: ${EVAL_MAX_CASES:50}
+  max-top-k: ${EVAL_MAX_TOP_K:10}
+  human-review-sample-rate: ${EVAL_HUMAN_REVIEW_SAMPLE_RATE:0.1}
+  # 防止 Embedding 限流后静默降级为 TEXT_ONLY，污染评测结论
+  require-hybrid-search: ${EVAL_REQUIRE_HYBRID_SEARCH:true}
+
 file:
   parsing:
     chunk-size: 512

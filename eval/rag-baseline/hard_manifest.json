@@ -1,0 +1,28 @@
+{
+  "name": "rag-baseline-hard-v1",
+  "version": "1.0.0",
+  "createdDate": "2026-11-22",
+  "language": "zh-CN",
+  "description": "Discriminative retrieval subset containing similar policies, temporal versions, department scope, cross-document evidence, long-document needles and plausible unanswerable questions.",
+  "corpusDocuments": 18,
+  "hardQuestions": 34,
+  "categories": {
+    "temporal_version": 3,
+    "policy_scope": 3,
+    "semantic_gap": 4,
+    "numeric_trap": 4,
+    "multi_evidence": 3,
+    "cross_document": 5,
+    "long_document_needle": 4,
+    "near_miss_distractor": 4,
+    "plausible_unanswerable": 4
+  },
+  "additionalMetrics": [
+    "gold_top1",
+    "negative_hit",
+    "negative_top1",
+    "evidence_recall"
+  ],
+  "negativeEvidencePolicy": "Tests may list exact near-miss snippets that are plausible but not sufficient to answer the question. A good pipeline should rank gold evidence above these snippets.",
+  "baselineStatus": "Completed on 2026-11-22 against 18 indexed documents and 39 chunks."
+}

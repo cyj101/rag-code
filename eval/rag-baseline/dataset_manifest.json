@@ -1,0 +1,52 @@
+{
+  "name": "rag-baseline-v1",
+  "version": "1.1.0",
+  "runSchemaVersion": 2,
+  "createdDate": "2026-11-22",
+  "language": "zh-CN",
+  "description": "Synthetic, non-sensitive enterprise knowledge corpus for evaluating the current RAG pipeline and future overlap, parent-child retrieval, query expansion, RRF and citation changes.",
+  "documents": 18,
+  "singleTurnQuestions": 32,
+  "hardQuestions": 34,
+  "multiTurnScenarios": 5,
+  "categories": {
+    "exact_term": 5,
+    "semantic_paraphrase": 5,
+    "numeric_policy": 5,
+    "cross_section": 5,
+    "distractor": 4,
+    "long_document_boundary": 4,
+    "unanswerable": 4
+  },
+  "retrievalMetrics": [
+    "hit@5",
+    "hit@10",
+    "gold_top1@5",
+    "gold_top1@10",
+    "negative_hit@5",
+    "negative_hit@10",
+    "negative_top1@5",
+    "negative_top1@10",
+    "source_hit@5",
+    "source_hit@10",
+    "evidence_recall@5",
+    "evidence_recall@10",
+    "mrr@5",
+    "mrr@10",
+    "ndcg@5",
+    "ndcg@10",
+    "latency_p50",
+    "latency_p95",
+    "retrieval_mode_counts",
+    "empty_result_count",
+    "gold_rank_distribution"
+  ],
+  "generationMetrics": [
+    "answer_correctness",
+    "citation_precision",
+    "citation_recall",
+    "unsupported_claim_rate",
+    "no_answer_accuracy"
+  ],
+  "groundTruth": "Each answerable question references exact corpus sentences and gold files. Scoring must not use gold snippets as part of the retrieval query."
+}

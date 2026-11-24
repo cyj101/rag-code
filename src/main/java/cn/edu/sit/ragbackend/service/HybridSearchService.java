@@ -63,6 +63,14 @@ public class HybridSearchService {
      * @return 搜索结果列表
      */
     public List<SearchResult> searchWithPermission(String query, String userId, int topK) {
+        return searchWithPermission(query, userId, userId, topK);
+    }
+
+    /**
+     * 使用独立请求方执行检索：权限仍按 searchUserId 计算，Embedding 用量可记账到
+     * requesterId（例如 system-eval），避免离线评测消耗业务用户额度。
+     */
+    public List<SearchResult> searchWithPermission(String query, String userId, String requesterId, int topK) {
         logger.debug("开始带权限搜索，查询: {}, 用户ID: {}", query, userId);
 
         // 先解析用户身份与有效组织标签；解析失败时拒绝搜索（fail-closed），不进入任何无过滤召回
@@ -81,7 +89,7 @@ public class HybridSearchService {
         Query permissionFilter = buildPermissionFilter(userDbId, userEffectiveTags);
 
         // 生成查询向量
-        final List<Float> queryVector = embedToVectorList(query, userId);
+        final List<Float> queryVector = embedToVectorList(query, requesterId);
 
         // 如果向量生成失败，仅使用文本匹配（仍带权限过滤）
         if (queryVector == null) {
