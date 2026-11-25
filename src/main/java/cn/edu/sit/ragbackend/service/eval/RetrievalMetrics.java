@@ -58,6 +58,36 @@ public final class RetrievalMetrics {
         return (double) found.size() / evalCase.goldSnippets().size();
     }
 
+    public static double ndcg(List<SearchResult> results, EvalCase evalCase, int topK) {
+        if (results == null || evalCase.goldSnippets().isEmpty()) {
+            return 0d;
+        }
+        int limit = Math.min(results.size(), Math.max(topK, 0));
+        Set<String> discovered = new HashSet<>();
+        double dcg = 0d;
+        for (int index = 0; index < limit; index++) {
+            String text = normalize(results.get(index).getTextContent());
+            int newEvidence = 0;
+            for (String snippet : evalCase.goldSnippets()) {
+                String normalizedSnippet = normalize(snippet);
+                if (!normalizedSnippet.isBlank()
+                        && text.contains(normalizedSnippet)
+                        && discovered.add(normalizedSnippet)) {
+                    newEvidence = 1;
+                }
+            }
+            if (newEvidence > 0) {
+                dcg += 1d / (Math.log(index + 2) / Math.log(2));
+            }
+        }
+        int idealCount = Math.min(evalCase.goldSnippets().size(), Math.max(topK, 0));
+        double idcg = 0d;
+        for (int index = 1; index <= idealCount; index++) {
+            idcg += 1d / (Math.log(index + 1) / Math.log(2));
+        }
+        return idcg == 0d ? 0d : dcg / idcg;
+    }
+
     public static boolean isGold(SearchResult result, EvalCase evalCase) {
         if (result == null || evalCase.goldSnippets().isEmpty()) {
             return false;

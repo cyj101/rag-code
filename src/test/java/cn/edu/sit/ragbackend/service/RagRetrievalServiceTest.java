@@ -1,9 +1,13 @@
 package cn.edu.sit.ragbackend.service;
 
+import cn.edu.sit.ragbackend.config.RrfProperties;
 import cn.edu.sit.ragbackend.entity.SearchResult;
+import cn.edu.sit.ragbackend.repository.FileUploadRepository;
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -11,8 +15,12 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -20,154 +28,117 @@ import static org.mockito.Mockito.when;
 class RagRetrievalServiceTest {
 
     @Mock
-    private HybridSearchService hybridSearchService;
-
-    @Mock
     private RagQueryPlanner queryPlanner;
+    @Mock
+    private ElasticsearchChannelSearchService channelSearchService;
+    @Mock
+    private RrfFusionService fusionService;
+    @Mock
+    private SearchAccessResolver accessResolver;
+    @Mock
+    private FileUploadRepository fileUploadRepository;
 
     private RagRetrievalService service;
 
     @BeforeEach
     void setUp() {
-        service = new RagRetrievalService(hybridSearchService, queryPlanner);
-    }
-
-    @Test
-    void historyRewriteRunsFirstButOriginalStillRunsAndDeduplicates() {
-        RagQueryPlanner.QueryPlan plan = plan(
-                variant(RagQueryPlanner.ORIGINAL, "那超过七天呢？", 1),
-                variant(RagQueryPlanner.REWRITE, "退款签收后超过七天怎么办", 2),
-                variant(RagQueryPlanner.KEYWORDS, "退款 七天", 3)
-        );
-        when(queryPlanner.plan("那超过七天呢？", history(), "system-eval")).thenReturn(plan);
-        when(hybridSearchService.searchWithPermission(
-                "退款签收后超过七天怎么办", "7", "system-eval", 5
-        )).thenReturn(List.of(result("doc-1", 1, "rewrite evidence")));
-        when(hybridSearchService.searchWithPermission(
-                "那超过七天呢？", "7", "system-eval", 5
-        )).thenReturn(List.of(
-                result("doc-1", 1, "rewrite evidence"),
-                result("doc-1", 2, "original evidence")
-        ));
-        when(hybridSearchService.searchWithPermission(
-                "退款 七天", "7", "system-eval", 5
-        )).thenReturn(List.of());
-
-        RagRetrievalService.RetrievalOutcome outcome =
-                service.retrieve("那超过七天呢？", history(), "7", "system-eval", 5);
-
-        assertEquals(2, outcome.results().size());
-        assertEquals(2, outcome.results().get(1).getChunkId());
-        assertEquals(
-                List.of(RagQueryPlanner.REWRITE, RagQueryPlanner.ORIGINAL),
-                outcome.results().get(0).getMatchedQueryVariants()
-        );
-        assertEquals(3, outcome.channels().size());
-        verify(hybridSearchService).searchWithPermission(
-                "退款签收后超过七天怎么办", "7", "system-eval", 5
-        );
-        verify(hybridSearchService).searchWithPermission(
-                "那超过七天呢？", "7", "system-eval", 5
-        );
-        verify(hybridSearchService).searchWithPermission(
-                "退款 七天", "7", "system-eval", 5
+        RrfProperties properties = new RrfProperties();
+        properties.setChannelCandidateK(40);
+        service = new RagRetrievalService(
+                queryPlanner, channelSearchService, fusionService,
+                accessResolver, fileUploadRepository, properties
         );
     }
 
     @Test
-    void noHistoryKeepsOriginalRankingAndUsesKeywordsOnlyAsFill() {
+    void noHistoryRunsOnlyOriginalVariantThroughIndependentChannels() {
         RagQueryPlanner.QueryPlan plan = plan(
-                variant(RagQueryPlanner.ORIGINAL, "P0工单多久响应？", 1),
-                variant(RagQueryPlanner.KEYWORDS, "P0 工单 响应", 2)
+                variant(RagQueryPlanner.ORIGINAL, "原问题", 1),
+                variant(RagQueryPlanner.KEYWORDS, "关键词", 2)
         );
-        when(queryPlanner.plan("P0工单多久响应？", List.of(), "system-eval")).thenReturn(plan);
-        when(hybridSearchService.searchWithPermission(
-                "P0工单多久响应？", "7", "system-eval", 2
-        )).thenReturn(List.of(result("doc-1", 1, "original")));
-        when(hybridSearchService.searchWithPermission(
-                "P0 工单 响应", "7", "system-eval", 2
-        )).thenReturn(List.of(result("doc-2", 1, "keyword")));
+        SearchAccessResolver.SearchAccess access = access();
+        List<ElasticsearchChannelSearchService.ChannelResult> channels = List.of(
+                channel("ORIGINAL_KNN", ElasticsearchChannelSearchService.KNN, result(1)),
+                channel("ORIGINAL_BM25", ElasticsearchChannelSearchService.BM25, result(1))
+        );
+        RrfFusionService.RrfOutcome fused = new RrfFusionService.RrfOutcome(
+                List.of(result(1)),
+                new RrfFusionService.RrfStats(1, 0, 1, 60, 3, 0, 0, Map.of("ORIGINAL_KNN", 1))
+        );
+        when(queryPlanner.plan("原问题", List.of(), "system-eval")).thenReturn(plan);
+        when(accessResolver.resolve("7")).thenReturn(access);
+        when(channelSearchService.search(anyList(), eq(access), eq("system-eval"), eq(40)))
+                .thenReturn(channels);
+        when(fusionService.fuse(channels, 1)).thenReturn(fused);
 
         RagRetrievalService.RetrievalOutcome outcome =
-                service.retrieve("P0工单多久响应？", List.of(), "7", "system-eval", 2);
+                service.retrieve("原问题", List.of(), "7", "system-eval", 1);
 
-        assertEquals(2, outcome.results().size());
-        assertEquals("original", outcome.results().get(0).getTextContent());
-        assertEquals("keyword", outcome.results().get(1).getTextContent());
-    }
-
-    @Test
-    void failedVariantDoesNotBlockOtherChannels() {
-        RagQueryPlanner.QueryPlan plan = plan(
-                variant(RagQueryPlanner.ORIGINAL, "P0呢？", 1),
-                variant(RagQueryPlanner.REWRITE, "客户侧P0响应时限", 2)
-        );
-        when(queryPlanner.plan("P0呢？", history(), "system-eval")).thenReturn(plan);
-        when(hybridSearchService.searchWithPermission(
-                "客户侧P0响应时限", "7", "system-eval", 5
-        )).thenThrow(new RuntimeException("embedding down"));
-        when(hybridSearchService.searchWithPermission(
-                "P0呢？", "7", "system-eval", 5
-        )).thenReturn(List.of(result("doc-1", 1, "original")));
-
-        RagRetrievalService.RetrievalOutcome outcome =
-                service.retrieve("P0呢？", history(), "7", "system-eval", 5);
-
-        assertFalse(outcome.results().isEmpty());
-        assertTrue(outcome.channels().stream().anyMatch(RagRetrievalService.RetrievalChannel::failed));
-    }
-
-    @Test
-    void historyMergeInterleavesRewriteAndOriginalInsteadOfDroppingOriginalTopHit() {
-        RagQueryPlanner.QueryPlan plan = plan(
-                variant(RagQueryPlanner.ORIGINAL, "那国际航班呢？", 1),
-                variant(RagQueryPlanner.REWRITE, "国际航班出差报销标准", 2)
-        );
-        when(queryPlanner.plan("那国际航班呢？", history(), "system-eval")).thenReturn(plan);
-        when(hybridSearchService.searchWithPermission(
-                "国际航班出差报销标准", "7", "system-eval", 2
-        )).thenReturn(List.of(
-                result("wrong-1", 1, "domestic one"),
-                result("wrong-2", 1, "domestic two")
-        ));
-        when(hybridSearchService.searchWithPermission(
-                "那国际航班呢？", "7", "system-eval", 2
-        )).thenReturn(List.of(
-                result("gold", 1, "international"),
-                result("other", 1, "other")
-        ));
-
-        RagRetrievalService.RetrievalOutcome outcome =
-                service.retrieve("那国际航班呢？", history(), "7", "system-eval", 2);
-
-        assertEquals("wrong-1", outcome.results().get(0).getDocumentInstanceId());
-        assertEquals("gold", outcome.results().get(1).getDocumentInstanceId());
-    }
-
-    @Test
-    void fullOriginalResultsSkipUnnecessaryKeywordChannel() {
-        RagQueryPlanner.QueryPlan plan = plan(
-                variant(RagQueryPlanner.ORIGINAL, "P0工单多久响应？", 1),
-                variant(RagQueryPlanner.KEYWORDS, "P0 工单 响应", 2)
-        );
-        when(queryPlanner.plan("P0工单多久响应？", List.of(), "system-eval")).thenReturn(plan);
-        when(hybridSearchService.searchWithPermission(
-                "P0工单多久响应？", "7", "system-eval", 1
-        )).thenReturn(List.of(result("doc-1", 1, "original")));
-
-        RagRetrievalService.RetrievalOutcome outcome =
-                service.retrieve("P0工单多久响应？", List.of(), "7", "system-eval", 1);
-
-        assertEquals(1, outcome.channels().size());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<RagQueryPlanner.QueryVariant>> variants =
+                ArgumentCaptor.forClass(List.class);
+        verify(channelSearchService).search(variants.capture(), eq(access), eq("system-eval"), eq(40));
+        assertEquals(1, variants.getValue().size());
+        assertEquals(RagQueryPlanner.ORIGINAL, variants.getValue().get(0).type());
         assertEquals(1, outcome.results().size());
-        verify(hybridSearchService, org.mockito.Mockito.never()).searchWithPermission(
-                "P0 工单 响应", "7", "system-eval", 1
+    }
+
+    @Test
+    void historyRunsAllDeduplicatedVariantsAndResolvesPermissionOnce() {
+        List<Map<String, String>> history = List.of(
+                Map.of("role", "user", "content", "上一轮问题")
+        );
+        RagQueryPlanner.QueryPlan plan = plan(
+                variant(RagQueryPlanner.ORIGINAL, "它呢？", 1),
+                variant(RagQueryPlanner.REWRITE, "完整问题", 2),
+                variant(RagQueryPlanner.KEYWORDS, "完整 问题", 3)
+        );
+        SearchAccessResolver.SearchAccess access = access();
+        when(queryPlanner.plan("它呢？", history, "system-eval")).thenReturn(plan);
+        when(accessResolver.resolve("7")).thenReturn(access);
+        when(channelSearchService.search(anyList(), eq(access), eq("system-eval"), eq(40)))
+                .thenReturn(List.of());
+        when(fusionService.fuse(List.of(), 5)).thenReturn(new RrfFusionService.RrfOutcome(
+                List.of(),
+                new RrfFusionService.RrfStats(0, 0, 0, 60, 3, 0, 0, Map.of())
+        ));
+
+        service.retrieve("它呢？", history, "7", "system-eval", 5);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<RagQueryPlanner.QueryVariant>> variants =
+                ArgumentCaptor.forClass(List.class);
+        verify(channelSearchService).search(variants.capture(), eq(access), eq("system-eval"), eq(40));
+        assertEquals(3, variants.getValue().size());
+    }
+
+    @Test
+    void permissionResolutionFailureFailsClosedWithoutCallingChannels() {
+        when(queryPlanner.plan("q", List.of(), "system-eval")).thenReturn(plan(
+                variant(RagQueryPlanner.ORIGINAL, "q", 1)
+        ));
+        when(accessResolver.resolve("7")).thenThrow(new RuntimeException("user missing"));
+
+        RagRetrievalService.RetrievalOutcome outcome =
+                service.retrieve("q", List.of(), "7", "system-eval", 5);
+
+        assertTrue(outcome.results().isEmpty());
+        assertEquals("PERMISSION_RESOLUTION_FAILED", outcome.error());
+        verify(channelSearchService, never()).search(anyList(), any(), any(), anyInt());
+    }
+
+    private SearchAccessResolver.SearchAccess access() {
+        return new SearchAccessResolver.SearchAccess(
+                "7",
+                List.of("org"),
+                Query.of(q -> q.term(t -> t.field("userId").value("7"))),
+                false
         );
     }
 
     private RagQueryPlanner.QueryPlan plan(RagQueryPlanner.QueryVariant... variants) {
         return new RagQueryPlanner.QueryPlan(
-                List.of(variants), false, false, null, 0L, 0, 0, 2
+                List.of(variants), false, false, null, 0L, 0, 0, 0
         );
     }
 
@@ -175,15 +146,28 @@ class RagRetrievalServiceTest {
         return new RagQueryPlanner.QueryVariant(type, query, priority);
     }
 
-    private List<Map<String, String>> history() {
-        return List.of(Map.of("role", "user", "content", "P0 工单多久响应？"));
+    private ElasticsearchChannelSearchService.ChannelResult channel(
+            String id,
+            String modality,
+            SearchResult result
+    ) {
+        return new ElasticsearchChannelSearchService.ChannelResult(
+                id,
+                RagQueryPlanner.ORIGINAL,
+                modality,
+                "q",
+                List.of(result),
+                1L,
+                false,
+                null
+        );
     }
 
-    private SearchResult result(String instanceId, int chunkId, String text) {
+    private SearchResult result(int chunkId) {
         return new SearchResult(
-                "md5", instanceId, "parent-" + chunkId, chunkId, text, 1.0,
-                "7", "org", false, "policy.md", null,
-                0, text.length(), null, text, "HYBRID", text
+                "md5", "doc-1", "parent-1", chunkId, "text-" + chunkId, 1.0,
+                "7", "org", false, "doc.md", null, 0, 10,
+                null, "text", ElasticsearchChannelSearchService.KNN, "text"
         );
     }
 }

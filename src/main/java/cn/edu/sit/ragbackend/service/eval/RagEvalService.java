@@ -176,6 +176,7 @@ public class RagEvalService {
         int goldTop1 = 0;
         double reciprocalRankSum = 0d;
         double evidenceRecallSum = 0d;
+        double ndcgSum = 0d;
         int negativeEligible = 0;
         int negativeHits = 0;
         int generated = 0;
@@ -196,6 +197,11 @@ public class RagEvalService {
         long rewriteLatencySum = 0L;
         int rewritePromptTokens = 0;
         int rewriteCompletionTokens = 0;
+        int rrfCases = 0;
+        int rrfUnionCandidateSum = 0;
+        long thresholdDiscardedCount = 0L;
+        long failedChannelCount = 0L;
+        long ignoredBelowFusionDepthCount = 0L;
 
         for (int index = 0; index < cases.size(); index++) {
             EvalCase evalCase = cases.get(index);
@@ -217,6 +223,7 @@ public class RagEvalService {
                     reciprocalRankSum += 1d / result.goldRank();
                 }
                 evidenceRecallSum += result.evidenceRecallAtK();
+                ndcgSum += result.ndcgAtK();
                 if (!evalCase.negativeSnippets().isEmpty()) {
                     negativeEligible++;
                     if (result.negativeRank() != null && result.negativeRank() > 0) {
@@ -258,6 +265,13 @@ public class RagEvalService {
                     rewriteFallbackCases++;
                 }
             }
+            if (result.rrfStats() != null) {
+                rrfCases++;
+                rrfUnionCandidateSum += result.rrfStats().unionCandidateCount();
+                thresholdDiscardedCount += result.rrfStats().thresholdDiscardedCount();
+                failedChannelCount += result.rrfStats().failedChannelCount();
+                ignoredBelowFusionDepthCount += result.rrfStats().ignoredBelowFusionDepthCount();
+            }
         }
 
         Map<String, EvalReport.CategorySummary> categories = summarizeCategories(cases, results);
@@ -269,6 +283,13 @@ public class RagEvalService {
                 rewritePromptTokens,
                 rewriteCompletionTokens
         );
+        EvalReport.RrfSummary rrfSummary = new EvalReport.RrfSummary(
+                rrfCases,
+                rrfCases == 0 ? 0d : (double) rrfUnionCandidateSum / rrfCases,
+                thresholdDiscardedCount,
+                failedChannelCount,
+                ignoredBelowFusionDepthCount
+        );
         return new EvalReport.Summary(
                 cases.size(),
                 answerable,
@@ -279,6 +300,7 @@ public class RagEvalService {
                 ratio(goldTop1, answerable),
                 ratio(reciprocalRankSum, answerable),
                 ratio(evidenceRecallSum, answerable),
+                ratio(ndcgSum, answerable),
                 ratio(negativeHits, negativeEligible),
                 generated,
                 judged,
@@ -293,7 +315,8 @@ public class RagEvalService {
                 diagnoses,
                 modes,
                 categories,
-                querySummary
+                querySummary,
+                rrfSummary
         );
     }
 
@@ -316,6 +339,7 @@ public class RagEvalService {
             int negativeHits = 0;
             double rr = 0d;
             double evidenceRecall = 0d;
+            double ndcg = 0d;
             double score = 0d;
             int scored = 0;
             Map<String, Long> diagnoses = emptyDiagnoses();
@@ -334,6 +358,7 @@ public class RagEvalService {
                         rr += 1d / result.goldRank();
                     }
                     evidenceRecall += result.evidenceRecallAtK();
+                    ndcg += result.ndcgAtK();
                     if (!evalCase.negativeSnippets().isEmpty()) {
                         negativeEligible++;
                         if (result.negativeRank() != null && result.negativeRank() > 0) {
@@ -362,6 +387,7 @@ public class RagEvalService {
                     ratio(hits, answerable),
                     ratio(rr, answerable),
                     ratio(evidenceRecall, answerable),
+                    ratio(ndcg, answerable),
                     ratio(negativeHits, negativeEligible),
                     diagnoses
             ));

@@ -3,8 +3,10 @@ package cn.edu.sit.ragbackend.service.eval;
 import cn.edu.sit.ragbackend.entity.SearchResult;
 import cn.edu.sit.ragbackend.service.LlmProviderRouter;
 import cn.edu.sit.ragbackend.service.RagContextAssembler;
+import cn.edu.sit.ragbackend.service.ElasticsearchChannelSearchService;
 import cn.edu.sit.ragbackend.service.RagQueryPlanner;
 import cn.edu.sit.ragbackend.service.RagRetrievalService;
+import cn.edu.sit.ragbackend.service.RrfFusionService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -52,9 +54,16 @@ class RagEvalCaseRunnerTest {
         SearchResult hit = new SearchResult(
                 "md5", 1, "正确事实", 1.0,
                 "1", "org", false, "policy.md",
-                null, "正确事实", "HYBRID", "正确事实"
+                null, "正确事实", "HYBRID_RRF", "正确事实"
         );
         hit.setMatchedQueryVariants(List.of(RagQueryPlanner.ORIGINAL, RagQueryPlanner.KEYWORDS));
+        hit.setRetrievalStrategy("RRF");
+        hit.setMatchedChannels(List.of("ORIGINAL_KNN", "ORIGINAL_BM25"));
+        hit.setChannelRanks(java.util.Map.of("ORIGINAL_KNN", 1, "ORIGINAL_BM25", 1));
+        hit.setRrfContributions(java.util.Map.of(
+                "ORIGINAL_KNN", 1d / 61d,
+                "ORIGINAL_BM25", 1d / 61d
+        ));
         RagQueryPlanner.QueryPlan queryPlan = new RagQueryPlanner.QueryPlan(
                 List.of(
                         new RagQueryPlanner.QueryVariant(RagQueryPlanner.ORIGINAL, "问题", 1),
@@ -73,9 +82,15 @@ class RagEvalCaseRunnerTest {
         )).thenReturn(new RagRetrievalService.RetrievalOutcome(
                 List.of(hit),
                 queryPlan,
-                List.of(new RagRetrievalService.RetrievalChannel(
-                        RagQueryPlanner.ORIGINAL, "问题", 1, 1, List.of("HYBRID"), 5L, false
-                ))
+                List.of(
+                        new ElasticsearchChannelSearchService.ChannelResult(
+                                "ORIGINAL_KNN", RagQueryPlanner.ORIGINAL,
+                                ElasticsearchChannelSearchService.KNN, "问题",
+                                List.of(hit), 5L, false, null
+                        )
+                ),
+                new RrfFusionService.RrfStats(1, 0, 1, 60, 3, 0, 0, java.util.Map.of("ORIGINAL_KNN", 1)),
+                null
         ));
         when(contextAssembler.assemble(anyList())).thenReturn(new RagContextAssembler.Assembly(
                 "[1] (policy.md) 正确事实",
@@ -104,10 +119,15 @@ class RagEvalCaseRunnerTest {
         assertEquals(1d, outcome.result().citations().coverage());
         assertEquals("generator", outcome.generatorModel());
         assertEquals("judge", outcome.judgeModel());
+        assertEquals(1d, outcome.result().ndcgAtK());
         assertEquals(2, outcome.result().queryPlan().variants().size());
         assertEquals(
                 List.of(RagQueryPlanner.ORIGINAL, RagQueryPlanner.KEYWORDS),
                 outcome.result().retrievedItems().get(0).matchedQueryVariants()
+        );
+        assertEquals(
+                java.util.Map.of("ORIGINAL_KNN", 1, "ORIGINAL_BM25", 1),
+                outcome.result().retrievedItems().get(0).channelRanks()
         );
     }
 }

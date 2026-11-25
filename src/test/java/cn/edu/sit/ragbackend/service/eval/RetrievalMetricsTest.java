@@ -34,6 +34,26 @@ class RetrievalMetricsTest {
         assertTrue(RetrievalMetrics.isGold(gold, evalCase));
     }
 
+    @Test
+    void ndcgCountsEachNewGoldEvidenceOnlyOnce() {
+        EvalCase multiEvidence = new EvalCase(
+                "case-2",
+                "cross_document",
+                "问题",
+                List.of("policy.md"),
+                List.of("证据一", "证据二"),
+                List.of(),
+                "参考答案",
+                List.of("证据一", "证据二"),
+                false,
+                "test"
+        );
+        SearchResult first = result("policy.md", "证据一", "HYBRID_RRF");
+        SearchResult second = result("policy.md", "证据一和证据二", "HYBRID_RRF");
+
+        assertEquals(1d, RetrievalMetrics.ndcg(List.of(first, second), multiEvidence, 5), 1e-12);
+    }
+
     private SearchResult result(String fileName, String text, String mode) {
         return new SearchResult(
                 "md5", 1, text, 1.0,

@@ -3,7 +3,9 @@ package cn.edu.sit.ragbackend.entity;
 import lombok.Data;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Data
 public class SearchResult {
@@ -28,6 +30,12 @@ public class SearchResult {
     private String queryVariantType; // ORIGINAL / REWRITE / KEYWORDS
     private List<String> matchedQueryVariants = new ArrayList<>(); // 命中的全部查询变体类型
     private Integer queryVariantRank; // 首次贡献该结果的查询执行顺序
+    private String retrievalStrategy; // LEGACY_HYBRID / RRF
+    private Double rrfScore;
+    private List<String> matchedChannels = new ArrayList<>();
+    private Map<String, Integer> channelRanks = new LinkedHashMap<>();
+    private Map<String, Double> rrfContributions = new LinkedHashMap<>();
+    private Map<String, Double> rawChannelScores = new LinkedHashMap<>();
 
     public SearchResult(String fileMd5, Integer chunkId, String textContent, Double score) {
         this(fileMd5, chunkId, textContent, score, null, null, false, null, null, null, null, null);

@@ -1,9 +1,11 @@
 package cn.edu.sit.ragbackend.service.eval;
 
 import cn.edu.sit.ragbackend.service.RagQueryPlanner;
-import cn.edu.sit.ragbackend.service.RagRetrievalService;
+import cn.edu.sit.ragbackend.service.ElasticsearchChannelSearchService;
+import cn.edu.sit.ragbackend.service.RrfFusionService;
 
 import java.util.List;
+import java.util.Map;
 
 public record EvalCaseResult(
         String id,
@@ -16,9 +18,11 @@ public record EvalCaseResult(
         Integer goldRank,
         Integer negativeRank,
         double evidenceRecallAtK,
+        double ndcgAtK,
         List<RetrievedItem> retrievedItems,
         RagQueryPlanner.QueryPlan queryPlan,
-        List<RagRetrievalService.RetrievalChannel> retrievalChannels,
+        List<ElasticsearchChannelSearchService.ChannelResult> retrievalChannels,
+        RrfFusionService.RrfStats rrfStats,
         String answer,
         Integer judgeScore,
         Boolean judgeCorrect,
@@ -40,13 +44,20 @@ public record EvalCaseResult(
             Integer chunkId,
             Double score,
             String retrievalMode,
+            String retrievalStrategy,
             boolean gold,
-            List<String> matchedQueryVariants
+            List<String> matchedQueryVariants,
+            List<String> matchedChannels,
+            Map<String, Integer> channelRanks,
+            Map<String, Double> rrfContributions
     ) {
         public RetrievedItem {
             matchedQueryVariants = matchedQueryVariants == null
                     ? List.of()
                     : List.copyOf(matchedQueryVariants);
+            matchedChannels = matchedChannels == null ? List.of() : List.copyOf(matchedChannels);
+            channelRanks = channelRanks == null ? Map.of() : Map.copyOf(channelRanks);
+            rrfContributions = rrfContributions == null ? Map.of() : Map.copyOf(rrfContributions);
         }
     }
 

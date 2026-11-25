@@ -34,6 +34,7 @@ public record EvalReport(
             double goldTop1Rate,
             double mrr,
             double evidenceRecallAtK,
+            double ndcgAtK,
             double negativeHitRate,
             int generatedCases,
             int judgedCases,
@@ -48,7 +49,8 @@ public record EvalReport(
             Map<String, Long> diagnoses,
             Map<String, Long> retrievalModes,
             Map<String, CategorySummary> byCategory,
-            QuerySummary querySummary
+            QuerySummary querySummary,
+            RrfSummary rrfSummary
     ) {
     }
 
@@ -62,6 +64,15 @@ public record EvalReport(
     ) {
     }
 
+    public record RrfSummary(
+            int rrfCases,
+            double meanUnionCandidateCount,
+            long thresholdDiscardedCount,
+            long failedChannelCount,
+            long ignoredBelowFusionDepthCount
+    ) {
+    }
+
     public record CategorySummary(
             int totalCases,
             int answerableCases,
@@ -71,6 +82,7 @@ public record EvalReport(
             double hitAtK,
             double mrr,
             double evidenceRecallAtK,
+            double ndcgAtK,
             double negativeHitRate,
             Map<String, Long> diagnoses
     ) {

@@ -132,6 +132,17 @@ ai:
     temperature: ${AI_GENERATION_TEMPERATURE:0.3}
     max-tokens: ${AI_GENERATION_MAX_TOKENS:2000}
     top-p: ${AI_GENERATION_TOP_P:0.9}
+  retrieval:
+    rrf:
+      # 阶段 3：独立 KNN/BM25 通道在 Java 侧融合；首轮所有通道权重均为 1.0
+      k: ${AI_RETRIEVAL_RRF_K:60}
+      channel-candidate-k: ${AI_RETRIEVAL_RRF_CHANNEL_CANDIDATE_K:40}
+      # 每通道仍召回 40 条；仅头部 3 条参与 RRF，避免中低排名近邻形成错误共识
+      fusion-depth: ${AI_RETRIEVAL_RRF_FUSION_DEPTH:3}
+      dense-weight: ${AI_RETRIEVAL_RRF_DENSE_WEIGHT:1.0}
+      bm25-weight: ${AI_RETRIEVAL_RRF_BM25_WEIGHT:1.0}
+      num-candidates-multiplier: ${AI_RETRIEVAL_RRF_NUM_CANDIDATES_MULTIPLIER:5}
+      min-score: ${AI_RETRIEVAL_RRF_MIN_SCORE:0}
   query-rewrite:
     # 阶段 2：有历史时生成 standalone query；空历史只做本地关键词扩展，避免无意义 LLM 调用
     enabled: ${AI_QUERY_REWRITE_ENABLED:true}

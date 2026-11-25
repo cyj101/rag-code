@@ -1,6 +1,6 @@
 package cn.edu.sit.ragbackend.controller;
 
-import cn.edu.sit.ragbackend.service.HybridSearchService;
+import cn.edu.sit.ragbackend.service.RagRetrievalService;
 import cn.edu.sit.ragbackend.utils.LogUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
@@ -17,7 +17,7 @@ import java.util.Collections;
 public class SearchController {
 
     @Autowired
-    private HybridSearchService hybridSearchService;
+    private RagRetrievalService retrievalService;
 
     /**
      * 混合检索接口
@@ -39,14 +39,10 @@ public class SearchController {
             LogUtils.logBusiness("HYBRID_SEARCH", userId != null ? userId : "anonymous",
                     "开始混合检索: query=%s, topK=%d", query, topK);
 
-            List<SearchResult> results;
-            if (userId != null) {
-                // 如果有用户ID，使用带权限的搜索
-                results = hybridSearchService.searchWithPermission(query, userId, topK);
-            } else {
-                // 如果没有用户ID，使用普通搜索（仅公开内容）
-                results = hybridSearchService.search(query, topK);
-            }
+            String requesterId = userId == null ? "system" : userId;
+            List<SearchResult> results = retrievalService.retrieve(
+                    query, java.util.List.of(), userId, requesterId, topK
+            ).results();
 
             LogUtils.logUserOperation(userId != null ? userId : "anonymous", "HYBRID_SEARCH",
                     "search_query", "SUCCESS");
