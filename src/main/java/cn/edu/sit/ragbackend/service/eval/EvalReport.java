@@ -47,7 +47,18 @@ public record EvalReport(
             Double meanCitationCoverage,
             Map<String, Long> diagnoses,
             Map<String, Long> retrievalModes,
-            Map<String, CategorySummary> byCategory
+            Map<String, CategorySummary> byCategory,
+            QuerySummary querySummary
+    ) {
+    }
+
+    public record QuerySummary(
+            int rewriteAttemptedCases,
+            int rewriteFallbackCases,
+            double meanQueryVariantCount,
+            double meanRewriteLatencyMs,
+            int rewritePromptTokens,
+            int rewriteCompletionTokens
     ) {
     }
 

@@ -2,6 +2,9 @@ package cn.edu.sit.ragbackend.entity;
 
 import lombok.Data;
 
+import java.util.ArrayList;
+import java.util.List;
+
 @Data
 public class SearchResult {
     private String fileMd5;    // 文件指纹
@@ -21,6 +24,10 @@ public class SearchResult {
     private String anchorText; // 页内定位锚点
     private String retrievalMode; // 召回方式
     private String matchedChunkText; // 命中的 chunk 原文
+    private String retrievalQuery; // 实际贡献该结果的查询变体文本
+    private String queryVariantType; // ORIGINAL / REWRITE / KEYWORDS
+    private List<String> matchedQueryVariants = new ArrayList<>(); // 命中的全部查询变体类型
+    private Integer queryVariantRank; // 首次贡献该结果的查询执行顺序
 
     public SearchResult(String fileMd5, Integer chunkId, String textContent, Double score) {
         this(fileMd5, chunkId, textContent, score, null, null, false, null, null, null, null, null);

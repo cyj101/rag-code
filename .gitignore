@@ -44,5 +44,7 @@ eval-reports/
 /docs/
 /eval/rag-baseline/results/
 /eval/rag-baseline/loaded_documents.json
+eval/STAGE2_QUERY_EXPANSION_COMPARISON.json
+eval/STAGE2_QUERY_EXPANSION_REPORT.md
 __pycache__/
 *.pyc

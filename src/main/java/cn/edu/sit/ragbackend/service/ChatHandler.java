@@ -37,7 +37,7 @@ public class ChatHandler {
     private static final int MAX_MATCHED_CHUNK_LEN = 800;
     private static final int MAX_EVIDENCE_SNIPPET_LEN = 160;
     private final RedisTemplate<String, String> redisTemplate;
-    private final HybridSearchService searchService;
+    private final RagRetrievalService retrievalService;
     private final LlmProviderRouter llmProviderRouter;
     private final RateLimitService rateLimitService;
     private final ThreadPoolTaskExecutor chatMonitorExecutor;
@@ -52,15 +52,17 @@ public class ChatHandler {
     private final Map<String, Boolean> stopFlags = new ConcurrentHashMap<>();
     // 用于存储每个会话的引用映射：sessionId -> {referenceNumber -> detail}
     private final Map<String, Map<Integer, ReferenceInfo>> sessionReferenceMappings = new ConcurrentHashMap<>();
+    // 当前轮检索轨迹，响应完成后随 assistant 消息写入会话历史
+    private final Map<String, RagRetrievalService.RetrievalOutcome> sessionRetrievals = new ConcurrentHashMap<>();
 
     public ChatHandler(RedisTemplate<String, String> redisTemplate,
-                      HybridSearchService searchService,
+                      RagRetrievalService retrievalService,
                       LlmProviderRouter llmProviderRouter,
                       RateLimitService rateLimitService,
                       RagContextAssembler contextAssembler,
                       @Qualifier("chatMonitorExecutor") ThreadPoolTaskExecutor chatMonitorExecutor) {
         this.redisTemplate = redisTemplate;
-        this.searchService = searchService;
+        this.retrievalService = retrievalService;
         this.llmProviderRouter = llmProviderRouter;
         this.rateLimitService = rateLimitService;
         this.contextAssembler = contextAssembler;
@@ -87,9 +89,19 @@ public class ChatHandler {
             List<Map<String, String>> history = getConversationHistory(conversationId);
             logger.debug("获取到 {} 条历史对话", history.size());
             
-            // 3. 执行带权限过滤的混合搜索
-            List<SearchResult> searchResults = searchService.searchWithPermission(userMessage, userId, 5);
+            // 3. 原问题始终召回；有历史时用独立化问题优先，失败自动回退原问题
+            RagRetrievalService.RetrievalOutcome retrieval = retrievalService.retrieve(
+                    userMessage, history, userId, userId, 5
+            );
+            List<SearchResult> searchResults = retrieval.results();
+            sessionRetrievals.put(session.getId(), retrieval);
             logger.debug("搜索结果数量: {}", searchResults.size());
+            logger.info("查询规划: variants={}, fallback={}, rewriteMs={}",
+                    retrieval.queryPlan().variants().stream()
+                            .map(RagQueryPlanner.QueryVariant::type)
+                            .toList(),
+                    retrieval.queryPlan().fallback(),
+                    retrieval.queryPlan().rewriteLatencyMs());
             
             // 4. 构建上下文
             String context = buildContext(searchResults, session.getId(), userMessage);
@@ -182,7 +194,13 @@ public class ChatHandler {
         String completeResponse = responseBuilder.toString();
         responseFuture.complete(completeResponse);
         sendCompletionNotification(session);
-        updateConversationHistory(conversationId, userMessage, completeResponse, sessionReferenceMappings.get(session.getId()));
+        updateConversationHistory(
+                conversationId,
+                userMessage,
+                completeResponse,
+                sessionReferenceMappings.get(session.getId()),
+                sessionRetrievals.get(session.getId())
+        );
         logger.info("对话存储信息 - Redis键: {}, 值: {}", "user:" + userId + ":current_conversation", conversationId);
         cleanupSessionState(session.getId(), null);
         logger.info("消息处理完成，用户ID: {}", userId);
@@ -190,6 +208,7 @@ public class ChatHandler {
 
     private void cleanupSessionState(String sessionId, Throwable throwable) {
         responseBuilders.remove(sessionId);
+        sessionRetrievals.remove(sessionId);
         CompletableFuture<String> future = responseFutures.remove(sessionId);
         if (throwable != null && future != null && !future.isDone()) {
             future.completeExceptionally(throwable);
@@ -246,7 +265,8 @@ public class ChatHandler {
     }
 
     private void updateConversationHistory(String conversationId, String userMessage, String response,
-                                           Map<Integer, ReferenceInfo> referenceMapping) {
+                                           Map<Integer, ReferenceInfo> referenceMapping,
+                                           RagRetrievalService.RetrievalOutcome retrieval) {
         String key = "conversation:" + conversationId;
         List<Map<String, Object>> history = getConversationHistoryRecords(conversationId);
         
@@ -267,6 +287,10 @@ public class ChatHandler {
         assistantMsgMap.put("timestamp", currentTimestamp);
         if (referenceMapping != null && !referenceMapping.isEmpty()) {
             assistantMsgMap.put("referenceMappings", toSerializableReferenceMappings(referenceMapping));
+        }
+        if (retrieval != null) {
+            assistantMsgMap.put("queryPlan", retrieval.queryPlan());
+            assistantMsgMap.put("retrievalChannels", retrieval.channels());
         }
         history.add(assistantMsgMap);
         
@@ -496,7 +520,9 @@ public class ChatHandler {
                 result.getAnchorText(),
                 result.getRetrievalMode(),
                 buildRetrievalLabel(result.getRetrievalMode()),
-                normalizeEvidenceText(userMessage),
+                result.getRetrievalQuery() != null
+                        ? normalizeEvidenceText(result.getRetrievalQuery())
+                        : normalizeEvidenceText(userMessage),
                 matchedChunkText,
                 evidenceSnippet,
                 result.getScore(),

@@ -132,6 +132,15 @@ ai:
     temperature: ${AI_GENERATION_TEMPERATURE:0.3}
     max-tokens: ${AI_GENERATION_MAX_TOKENS:2000}
     top-p: ${AI_GENERATION_TOP_P:0.9}
+  query-rewrite:
+    # 阶段 2：有历史时生成 standalone query；空历史只做本地关键词扩展，避免无意义 LLM 调用
+    enabled: ${AI_QUERY_REWRITE_ENABLED:true}
+    timeout-ms: ${AI_QUERY_REWRITE_TIMEOUT_MS:1500}
+    max-history-messages: ${AI_QUERY_REWRITE_MAX_HISTORY_MESSAGES:6}
+    max-history-chars: ${AI_QUERY_REWRITE_MAX_HISTORY_CHARS:1600}
+    max-query-chars: ${AI_QUERY_REWRITE_MAX_QUERY_CHARS:240}
+    max-output-tokens: ${AI_QUERY_REWRITE_MAX_OUTPUT_TOKENS:240}
+    max-keyword-terms: ${AI_QUERY_REWRITE_MAX_KEYWORD_TERMS:8}
 
 eval:
   # 离线 RAG 评测：检索 + 生成 + LLM 评委 + 自动归因

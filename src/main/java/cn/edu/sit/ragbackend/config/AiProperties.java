@@ -14,6 +14,7 @@ public class AiProperties {
 
     private Prompt prompt = new Prompt();
     private Generation generation = new Generation();
+    private QueryRewrite queryRewrite = new QueryRewrite();
 
     @Data
     public static class Prompt {
@@ -39,5 +40,23 @@ public class AiProperties {
         private Integer maxTokens = 2000;
         /** nucleus top-p */
         private Double topP = 0.9;
+    }
+
+    @Data
+    public static class QueryRewrite {
+        /** 是否启用历史感知查询改写和关键词扩展 */
+        private Boolean enabled = true;
+        /** 单次查询改写的最长等待时间 */
+        private Integer timeoutMs = 1500;
+        /** 送入改写 Prompt 的最近历史消息数 */
+        private Integer maxHistoryMessages = 6;
+        /** 送入改写 Prompt 的历史文本总字符预算 */
+        private Integer maxHistoryChars = 1600;
+        /** 每个查询变体的最大字符数 */
+        private Integer maxQueryChars = 240;
+        /** 查询改写模型的最大输出 Token */
+        private Integer maxOutputTokens = 240;
+        /** 本地关键词扩展保留的最大词数 */
+        private Integer maxKeywordTerms = 8;
     }
 }

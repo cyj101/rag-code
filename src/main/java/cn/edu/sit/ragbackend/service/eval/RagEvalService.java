@@ -190,6 +190,12 @@ public class RagEvalService {
         int citationCases = 0;
         Map<String, Long> diagnoses = emptyDiagnoses();
         Map<String, Long> modes = new LinkedHashMap<>();
+        int rewriteAttemptedCases = 0;
+        int rewriteFallbackCases = 0;
+        int queryVariantCountSum = 0;
+        long rewriteLatencySum = 0L;
+        int rewritePromptTokens = 0;
+        int rewriteCompletionTokens = 0;
 
         for (int index = 0; index < cases.size(); index++) {
             EvalCase evalCase = cases.get(index);
@@ -240,9 +246,29 @@ public class RagEvalService {
                     ? "EMPTY"
                     : result.retrievedItems().get(0).retrievalMode();
             modes.merge(mode == null ? "UNKNOWN" : mode, 1L, Long::sum);
+            if (result.queryPlan() != null) {
+                queryVariantCountSum += result.queryPlan().variants().size();
+                rewriteLatencySum += result.queryPlan().rewriteLatencyMs();
+                rewritePromptTokens += result.queryPlan().promptTokens();
+                rewriteCompletionTokens += result.queryPlan().completionTokens();
+                if (result.queryPlan().rewriteAttempted()) {
+                    rewriteAttemptedCases++;
+                }
+                if (result.queryPlan().fallback()) {
+                    rewriteFallbackCases++;
+                }
+            }
         }
 
         Map<String, EvalReport.CategorySummary> categories = summarizeCategories(cases, results);
+        EvalReport.QuerySummary querySummary = new EvalReport.QuerySummary(
+                rewriteAttemptedCases,
+                rewriteFallbackCases,
+                cases.isEmpty() ? 0d : (double) queryVariantCountSum / cases.size(),
+                cases.isEmpty() ? 0d : (double) rewriteLatencySum / cases.size(),
+                rewritePromptTokens,
+                rewriteCompletionTokens
+        );
         return new EvalReport.Summary(
                 cases.size(),
                 answerable,
@@ -266,7 +292,8 @@ public class RagEvalService {
                 citationCases == 0 ? null : citationCoverageSum / citationCases,
                 diagnoses,
                 modes,
-                categories
+                categories,
+                querySummary
         );
     }
 

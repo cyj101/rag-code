@@ -1,9 +1,10 @@
 package cn.edu.sit.ragbackend.service.eval;
 
 import cn.edu.sit.ragbackend.entity.SearchResult;
-import cn.edu.sit.ragbackend.service.HybridSearchService;
 import cn.edu.sit.ragbackend.service.LlmProviderRouter;
 import cn.edu.sit.ragbackend.service.RagContextAssembler;
+import cn.edu.sit.ragbackend.service.RagQueryPlanner;
+import cn.edu.sit.ragbackend.service.RagRetrievalService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -40,7 +41,7 @@ public class RagEvalCaseRunner {
             只输出一个 JSON 对象：{"score": 3, "correct": false, "reason": "不超过80字的理由"}
             """;
 
-    private final HybridSearchService hybridSearchService;
+    private final RagRetrievalService retrievalService;
     private final LlmProviderRouter llmProviderRouter;
     private final RagContextAssembler contextAssembler;
     private final ObjectMapper objectMapper;
@@ -51,11 +52,11 @@ public class RagEvalCaseRunner {
     @Value("${eval.require-hybrid-search:true}")
     private boolean requireHybridSearch;
 
-    public RagEvalCaseRunner(HybridSearchService hybridSearchService,
+    public RagEvalCaseRunner(RagRetrievalService retrievalService,
                              LlmProviderRouter llmProviderRouter,
                              RagContextAssembler contextAssembler,
                              ObjectMapper objectMapper) {
-        this.hybridSearchService = hybridSearchService;
+        this.retrievalService = retrievalService;
         this.llmProviderRouter = llmProviderRouter;
         this.contextAssembler = contextAssembler;
         this.objectMapper = objectMapper;
@@ -64,10 +65,15 @@ public class RagEvalCaseRunner {
     public CaseOutcome run(EvalCase evalCase, String adminUserId, int topK) {
         long retrievalStarted = System.nanoTime();
         List<SearchResult> results;
+        RagQueryPlanner.QueryPlan queryPlan;
+        List<RagRetrievalService.RetrievalChannel> retrievalChannels;
         try {
-            results = hybridSearchService.searchWithPermission(
-                    evalCase.question(), adminUserId, EVAL_REQUESTER_ID, topK
+            RagRetrievalService.RetrievalOutcome outcome = retrievalService.retrieve(
+                    evalCase.question(), evalCase.history(), adminUserId, EVAL_REQUESTER_ID, topK
             );
+            results = outcome.results();
+            queryPlan = outcome.queryPlan();
+            retrievalChannels = outcome.channels();
         } catch (Exception exception) {
             long retrievalMs = elapsedMs(retrievalStarted);
             return new CaseOutcome(
@@ -95,7 +101,9 @@ public class RagEvalCaseRunner {
                                     .distinct()
                                     .toList(),
                             retrievalMs,
-                            true
+                            true,
+                            queryPlan,
+                            retrievalChannels
                     ),
                     null,
                     null
@@ -117,10 +125,11 @@ public class RagEvalCaseRunner {
         long generationStarted = System.nanoTime();
         LlmProviderRouter.CompletionResult generation;
         try {
-            generation = llmProviderRouter.completeRag(
+            generation = llmProviderRouter.completeRagWithHistory(
                     EVAL_REQUESTER_ID,
                     evalCase.question(),
                     context,
+                    evalCase.history(),
                     GENERATION_MAX_TOKENS
             );
         } catch (Exception exception) {
@@ -134,8 +143,8 @@ public class RagEvalCaseRunner {
                             evalCase.goldSnippets(), retrievalHit,
                             goldRank > 0 ? goldRank : null,
                             negativeRank > 0 ? negativeRank : null,
-                            evidenceRecall, retrievedItems, null,
-                            null, null, null, diagnosis.name(), exception.getMessage(),
+                            evidenceRecall, retrievedItems, queryPlan, retrievalChannels,
+                            null, null, null, null, diagnosis.name(), exception.getMessage(),
                             review.required(), review.reason(),
                             retrievalMs, generationMs, 0L,
                             new EvalCaseResult.CitationMetrics(0, 0, 0, 0d, 0d),
@@ -182,7 +191,7 @@ public class RagEvalCaseRunner {
                         evalCase.goldSnippets(), retrievalHit,
                         goldRank > 0 ? goldRank : null,
                         negativeRank > 0 ? negativeRank : null,
-                        evidenceRecall, retrievedItems, generation.content(),
+                        evidenceRecall, retrievedItems, queryPlan, retrievalChannels, generation.content(),
                         verdict.score(), verdict.correct(), verdict.reason(),
                         diagnosis.name(), verdict.parseFailed() ? verdict.reason() : null,
                         review.required(), review.reason(),
@@ -206,11 +215,23 @@ public class RagEvalCaseRunner {
             long retrievalMs,
             boolean needsHumanReview
     ) {
+        return failedResult(evalCase, diagnosis, error, retrievalMs, needsHumanReview, null, List.of());
+    }
+
+    private EvalCaseResult failedResult(
+            EvalCase evalCase,
+            String diagnosis,
+            String error,
+            long retrievalMs,
+            boolean needsHumanReview,
+            RagQueryPlanner.QueryPlan queryPlan,
+            List<RagRetrievalService.RetrievalChannel> retrievalChannels
+    ) {
         return new EvalCaseResult(
                 evalCase.id(), evalCase.category(), evalCase.question(),
                 evalCase.referenceAnswer(), evalCase.unanswerable(),
                 evalCase.goldSnippets(), null, null, null, 0d,
-                List.of(), null, null, null, null, diagnosis, error,
+                List.of(), queryPlan, retrievalChannels, null, null, null, null, diagnosis, error,
                 needsHumanReview, needsHumanReview ? diagnosis : null,
                 retrievalMs, 0L, 0L,
                 new EvalCaseResult.CitationMetrics(0, 0, 0, 0d, 0d),
@@ -232,7 +253,8 @@ public class RagEvalCaseRunner {
                     result.getChunkId(),
                     result.getScore(),
                     result.getRetrievalMode(),
-                    RetrievalMetrics.isGold(result, evalCase)
+                    RetrievalMetrics.isGold(result, evalCase),
+                    result.getMatchedQueryVariants()
             ));
         }
         return items;

@@ -88,9 +88,21 @@ public class LlmProviderRouter {
                                         String userMessage,
                                         String context,
                                         int maxTokens) {
+        return completeRagWithHistory(requesterId, userMessage, context, List.of(), maxTokens);
+    }
+
+    /**
+     * 评测和在线多轮问答共用的非流式 RAG 生成入口。
+     * 最后的 user message 始终是当前原问题，历史只用于补足上下文。
+     */
+    public CompletionResult completeRagWithHistory(String requesterId,
+                                                   String userMessage,
+                                                   String context,
+                                                   List<Map<String, String>> history,
+                                                   int maxTokens) {
         return completeMessages(
                 requesterId,
-                buildMessages(userMessage, context, List.of()),
+                buildMessages(userMessage, context, history),
                 maxTokens,
                 aiProperties.getGeneration().getTemperature()
         );
@@ -103,6 +115,23 @@ public class LlmProviderRouter {
                                              List<Map<String, String>> messages,
                                              int maxTokens,
                                              Double temperature) {
+        return completeMessages(
+                requesterId,
+                messages,
+                maxTokens,
+                temperature,
+                Duration.ofSeconds(120)
+        );
+    }
+
+    /**
+     * 带调用方超时的非流式调用，供查询改写等短任务使用。
+     */
+    public CompletionResult completeMessages(String requesterId,
+                                             List<Map<String, String>> messages,
+                                             int maxTokens,
+                                             Double temperature,
+                                             Duration timeout) {
         ModelProviderConfigService.ActiveProviderView provider =
                 modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_LLM);
         int estimatedPromptTokens = usageQuotaService.estimateChatTokens(messages);
@@ -128,7 +157,9 @@ public class LlmProviderRouter {
                     .bodyValue(request)
                     .retrieve()
                     .bodyToMono(String.class)
-                    .block(Duration.ofSeconds(120));
+                    .block(timeout == null || timeout.isNegative() || timeout.isZero()
+                            ? Duration.ofSeconds(120)
+                            : timeout);
             if (rawResponse == null || rawResponse.isBlank()) {
                 throw new IllegalStateException("LLM 返回空响应");
             }

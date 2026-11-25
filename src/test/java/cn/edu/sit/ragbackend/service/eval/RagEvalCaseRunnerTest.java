@@ -1,9 +1,10 @@
 package cn.edu.sit.ragbackend.service.eval;
 
 import cn.edu.sit.ragbackend.entity.SearchResult;
-import cn.edu.sit.ragbackend.service.HybridSearchService;
 import cn.edu.sit.ragbackend.service.LlmProviderRouter;
 import cn.edu.sit.ragbackend.service.RagContextAssembler;
+import cn.edu.sit.ragbackend.service.RagQueryPlanner;
+import cn.edu.sit.ragbackend.service.RagRetrievalService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -26,7 +27,7 @@ import static org.mockito.Mockito.when;
 class RagEvalCaseRunnerTest {
 
     @Mock
-    private HybridSearchService hybridSearchService;
+    private RagRetrievalService retrievalService;
 
     @Mock
     private LlmProviderRouter llmProviderRouter;
@@ -53,15 +54,35 @@ class RagEvalCaseRunnerTest {
                 "1", "org", false, "policy.md",
                 null, "正确事实", "HYBRID", "正确事实"
         );
-        when(hybridSearchService.searchWithPermission(
-                eq("问题"), eq("1"), eq(RagEvalCaseRunner.EVAL_REQUESTER_ID), eq(5)
-        )).thenReturn(List.of(hit));
+        hit.setMatchedQueryVariants(List.of(RagQueryPlanner.ORIGINAL, RagQueryPlanner.KEYWORDS));
+        RagQueryPlanner.QueryPlan queryPlan = new RagQueryPlanner.QueryPlan(
+                List.of(
+                        new RagQueryPlanner.QueryVariant(RagQueryPlanner.ORIGINAL, "问题", 1),
+                        new RagQueryPlanner.QueryVariant(RagQueryPlanner.KEYWORDS, "正确 事实", 2)
+                ),
+                false,
+                false,
+                null,
+                0L,
+                0,
+                0,
+                0
+        );
+        when(retrievalService.retrieve(
+                eq("问题"), eq(List.of()), eq("1"), eq(RagEvalCaseRunner.EVAL_REQUESTER_ID), eq(5)
+        )).thenReturn(new RagRetrievalService.RetrievalOutcome(
+                List.of(hit),
+                queryPlan,
+                List.of(new RagRetrievalService.RetrievalChannel(
+                        RagQueryPlanner.ORIGINAL, "问题", 1, 1, List.of("HYBRID"), 5L, false
+                ))
+        ));
         when(contextAssembler.assemble(anyList())).thenReturn(new RagContextAssembler.Assembly(
                 "[1] (policy.md) 正确事实",
                 List.of(new RagContextAssembler.AssemblyItem(1, hit, "正确事实", "policy.md", null))
         ));
-        when(llmProviderRouter.completeRag(
-                eq(RagEvalCaseRunner.EVAL_REQUESTER_ID), eq("问题"), anyString(), anyInt()
+        when(llmProviderRouter.completeRagWithHistory(
+                eq(RagEvalCaseRunner.EVAL_REQUESTER_ID), eq("问题"), anyString(), eq(List.of()), anyInt()
         )).thenReturn(new LlmProviderRouter.CompletionResult("正确事实 (来源#1: policy.md)", 10, 12, "generator"));
         when(llmProviderRouter.completeMessages(
                 eq(RagEvalCaseRunner.EVAL_REQUESTER_ID), anyList(), anyInt(), anyDouble()
@@ -71,7 +92,7 @@ class RagEvalCaseRunnerTest {
         ));
 
         RagEvalCaseRunner.CaseOutcome outcome =
-                new RagEvalCaseRunner(hybridSearchService, llmProviderRouter, contextAssembler, new ObjectMapper())
+                new RagEvalCaseRunner(retrievalService, llmProviderRouter, contextAssembler, new ObjectMapper())
                         .run(evalCase, "1", 5);
 
         assertTrue(outcome.result().retrievalHit());
@@ -83,5 +104,10 @@ class RagEvalCaseRunnerTest {
         assertEquals(1d, outcome.result().citations().coverage());
         assertEquals("generator", outcome.generatorModel());
         assertEquals("judge", outcome.judgeModel());
+        assertEquals(2, outcome.result().queryPlan().variants().size());
+        assertEquals(
+                List.of(RagQueryPlanner.ORIGINAL, RagQueryPlanner.KEYWORDS),
+                outcome.result().retrievedItems().get(0).matchedQueryVariants()
+        );
     }
 }

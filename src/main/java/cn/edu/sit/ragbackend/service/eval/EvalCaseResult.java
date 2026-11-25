@@ -1,5 +1,8 @@
 package cn.edu.sit.ragbackend.service.eval;
 
+import cn.edu.sit.ragbackend.service.RagQueryPlanner;
+import cn.edu.sit.ragbackend.service.RagRetrievalService;
+
 import java.util.List;
 
 public record EvalCaseResult(
@@ -14,6 +17,8 @@ public record EvalCaseResult(
         Integer negativeRank,
         double evidenceRecallAtK,
         List<RetrievedItem> retrievedItems,
+        RagQueryPlanner.QueryPlan queryPlan,
+        List<RagRetrievalService.RetrievalChannel> retrievalChannels,
         String answer,
         Integer judgeScore,
         Boolean judgeCorrect,
@@ -35,8 +40,14 @@ public record EvalCaseResult(
             Integer chunkId,
             Double score,
             String retrievalMode,
-            boolean gold
+            boolean gold,
+            List<String> matchedQueryVariants
     ) {
+        public RetrievedItem {
+            matchedQueryVariants = matchedQueryVariants == null
+                    ? List.of()
+                    : List.copyOf(matchedQueryVariants);
+        }
     }
 
     public record CitationMetrics(

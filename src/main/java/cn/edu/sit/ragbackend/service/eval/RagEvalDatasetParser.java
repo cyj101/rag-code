@@ -10,7 +10,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Component
@@ -31,14 +33,16 @@ public class RagEvalDatasetParser {
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) {
                 continue;
             }
-            if (cases.size() >= maxCases) {
+            List<EvalCase> parsedCases = parseLine(line, index + 1);
+            if (cases.size() + parsedCases.size() > maxCases) {
                 throw new IllegalArgumentException("评测题超过上限: " + maxCases);
             }
-            EvalCase evalCase = parseLine(line, index + 1);
-            if (!ids.add(evalCase.id())) {
-                throw new IllegalArgumentException("第 " + (index + 1) + " 行存在重复 id: " + evalCase.id());
+            for (EvalCase evalCase : parsedCases) {
+                if (!ids.add(evalCase.id())) {
+                    throw new IllegalArgumentException("第 " + (index + 1) + " 行存在重复 id: " + evalCase.id());
+                }
+                cases.add(evalCase);
             }
-            cases.add(evalCase);
         }
         if (cases.isEmpty()) {
             throw new IllegalArgumentException("评测集为空");
@@ -46,9 +50,24 @@ public class RagEvalDatasetParser {
         return cases;
     }
 
-    private EvalCase parseLine(String line, int lineNumber) {
+    private List<EvalCase> parseLine(String line, int lineNumber) {
         try {
             JsonNode node = objectMapper.readTree(line);
+            JsonNode turns = node.get("turns");
+            if (turns != null && turns.isArray() && !turns.isEmpty()) {
+                return parseMultiTurnScenario(node, turns, lineNumber);
+            }
+            return List.of(parseSingleQuestion(node, lineNumber));
+        } catch (Exception exception) {
+            throw new IllegalArgumentException(
+                    "第 " + lineNumber + " 行解析失败: " + exception.getMessage(),
+                    exception
+            );
+        }
+    }
+
+    private EvalCase parseSingleQuestion(JsonNode node, int lineNumber) {
+        try {
             String id = requiredText(node, List.of("id"), lineNumber);
             String question = requiredText(node, List.of("question"), lineNumber);
             String answer = requiredText(node, List.of("expected_answer", "referenceAnswer"), lineNumber);
@@ -72,7 +91,8 @@ public class RagEvalDatasetParser {
                     answer,
                     strings(node, "must_include"),
                     unanswerable,
-                    text(node, "why_hard")
+                    text(node, "why_hard"),
+                    List.of()
             );
         } catch (Exception exception) {
             throw new IllegalArgumentException(
@@ -80,6 +100,64 @@ public class RagEvalDatasetParser {
                     exception
             );
         }
+    }
+
+    private List<EvalCase> parseMultiTurnScenario(JsonNode scenario,
+                                                  JsonNode turns,
+                                                  int lineNumber) {
+        String scenarioId = requiredText(scenario, List.of("id"), lineNumber);
+        String topic = text(scenario, "topic");
+        String scenarioCategory = text(scenario, "category");
+        String category = scenarioCategory != null
+                ? scenarioCategory
+                : "multi_turn" + (topic == null ? "" : "_" + topic);
+        List<Map<String, String>> history = new ArrayList<>();
+        List<EvalCase> cases = new ArrayList<>();
+        int turnIndex = 0;
+        for (JsonNode turn : turns) {
+            turnIndex++;
+            int effectiveLine = lineNumber * 1000 + turnIndex;
+            String turnId = requiredText(turn, List.of("id"), effectiveLine);
+            String question = requiredText(turn, List.of("question"), effectiveLine);
+            List<String> goldFiles = strings(turn, "gold_files", "expectedFileNames");
+            List<String> goldSnippets = strings(turn, "gold_snippets", "expectedEvidence");
+            if (goldFiles.isEmpty() || goldSnippets.isEmpty()) {
+                throw new IllegalArgumentException(
+                        scenarioId + "/" + turnId + ": 多轮题必须包含 gold_files 和 gold_snippets"
+                );
+            }
+            String referenceAnswer = text(turn, "expected_answer");
+            if (referenceAnswer == null) {
+                referenceAnswer = String.join("；", goldSnippets);
+            }
+            List<String> mustInclude = strings(turn, "must_include");
+            if (mustInclude.isEmpty()) {
+                mustInclude = goldSnippets;
+            }
+            String whyHard = Boolean.TRUE.equals(turn.path("requires_query_expansion").asBoolean(false))
+                    ? "requires_query_expansion"
+                    : null;
+            cases.add(new EvalCase(
+                    turnId,
+                    category,
+                    question,
+                    goldFiles,
+                    goldSnippets,
+                    strings(turn, "negative_snippets"),
+                    referenceAnswer,
+                    mustInclude,
+                    false,
+                    whyHard,
+                    List.copyOf(history)
+            ));
+
+            history.add(new LinkedHashMap<>(Map.of("role", "user", "content", question)));
+            history.add(new LinkedHashMap<>(Map.of(
+                    "role", "assistant",
+                    "content", "已确认依据：" + String.join(" ", goldSnippets)
+            )));
+        }
+        return List.copyOf(cases);
     }
 
     private String requiredText(JsonNode node, List<String> fields, int lineNumber) {
