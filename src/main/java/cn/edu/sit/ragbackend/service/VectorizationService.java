@@ -45,14 +45,20 @@ public class VectorizationService {
     }
 
     public VectorizationUsageResult vectorizeWithUsage(String fileMd5, String userId, String orgTag, boolean isPublic, String requesterId) {
+        return vectorizeWithUsage(fileMd5, fileMd5, userId, orgTag, isPublic, requesterId);
+    }
+
+    public VectorizationUsageResult vectorizeWithUsage(String documentInstanceId, String fileMd5,
+                                                        String userId, String orgTag, boolean isPublic,
+                                                        String requesterId) {
         try {
-            logger.info("开始向量化文件，fileMd5: {}, userId: {}, orgTag: {}, isPublic: {}", 
-                       fileMd5, userId, orgTag, isPublic);
+            logger.info("开始向量化文件，documentInstanceId: {}, fileMd5: {}, userId: {}, orgTag: {}, isPublic: {}",
+                       documentInstanceId, fileMd5, userId, orgTag, isPublic);
                        
             // 获取文件分块内容
-            List<TextChunk> chunks = fetchTextChunks(fileMd5);
+            List<TextChunk> chunks = fetchTextChunks(documentInstanceId);
             if (chunks == null || chunks.isEmpty()) {
-                logger.warn("未找到分块内容，fileMd5: {}", fileMd5);
+                logger.warn("未找到分块内容，documentInstanceId: {}, fileMd5: {}", documentInstanceId, fileMd5);
                 return new VectorizationUsageResult(0, 0, embeddingClient.currentModelVersion());
             }
 
@@ -74,9 +80,14 @@ public class VectorizationService {
                     .mapToObj(i -> new EsDocument(
                             UUID.randomUUID().toString(),
                             fileMd5,
+                            chunks.get(i).getDocumentInstanceId(),
+                            chunks.get(i).getParentId() == null ? null : String.valueOf(chunks.get(i).getParentId()),
                             chunks.get(i).getChunkId(),
                             chunks.get(i).getContent(),
                             chunks.get(i).getPageNumber(),
+                            chunks.get(i).getCharStart(),
+                            chunks.get(i).getCharEnd(),
+                            chunks.get(i).getSectionPath(),
                             chunks.get(i).getAnchorText(),
                             vectors.get(i),
                             embeddingResult.modelVersion(),
@@ -88,14 +99,14 @@ public class VectorizationService {
 
             elasticsearchService.bulkIndex(esDocuments); // 批量存储到 Elasticsearch
 
-            logger.info("向量化完成，fileMd5: {}", fileMd5);
+            logger.info("向量化完成，documentInstanceId: {}", documentInstanceId);
             return new VectorizationUsageResult(
                     embeddingResult.totalTokens(),
                     chunks.size(),
                     embeddingResult.modelVersion()
             );
         } catch (Exception e) {
-            logger.error("向量化失败，fileMd5: {}", fileMd5, e);
+            logger.error("向量化失败，documentInstanceId: {}, fileMd5: {}", documentInstanceId, fileMd5, e);
             throw new RuntimeException("向量化失败", e);
         }
     }
@@ -107,17 +118,23 @@ public class VectorizationService {
      * @return 分块内容列表
      */
     // 从数据库获取分块内容
-    private List<TextChunk> fetchTextChunks(String fileMd5) {
+    private List<TextChunk> fetchTextChunks(String documentInstanceId) {
         // 调用 Repository 查询数据
-        List<DocumentVector> vectors = documentVectorRepository.findByFileMd5(fileMd5);
+        List<DocumentVector> vectors = documentVectorRepository.findByDocumentInstanceIdOrderByChunkIdAsc(documentInstanceId);
 
         // 转换为 TextChunk 列表
         return vectors.stream()
                 .map(vector -> new TextChunk(
                         vector.getChunkId(),
+                        vector.getParentId(),
+                        vector.getDocumentInstanceId(),
                         vector.getTextContent(),
                         vector.getPageNumber(),
-                        vector.getAnchorText()
+                        vector.getCharStart(),
+                        vector.getCharEnd(),
+                        vector.getSectionPath(),
+                        vector.getAnchorText(),
+                        vector.getContentHash()
                 ))
                 .toList();
     }

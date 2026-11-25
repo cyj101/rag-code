@@ -85,6 +85,21 @@ public class ElasticsearchService {
         }
     }
 
+    /**
+     * 按文档实例身份删除所有子块（跨用户隔离的删除边界）
+     */
+    public void deleteByDocumentInstanceId(String documentInstanceId) {
+        try {
+            DeleteByQueryRequest request = DeleteByQueryRequest.of(d -> d
+                    .index("knowledge_base")
+                    .query(q -> q.term(t -> t.field("documentInstanceId").value(documentInstanceId)))
+            );
+            esClient.deleteByQuery(request);
+        } catch (Exception e) {
+            throw new RuntimeException("按实例删除文档失败", e);
+        }
+    }
+
     public long countByFileMd5(String fileMd5) {
         try {
             CountResponse response = esClient.count(c -> c
@@ -94,6 +109,18 @@ public class ElasticsearchService {
             return response.count();
         } catch (Exception e) {
             throw new RuntimeException("统计文档失败", e);
+        }
+    }
+
+    public long countByDocumentInstanceId(String documentInstanceId) {
+        try {
+            CountResponse response = esClient.count(c -> c
+                    .index("knowledge_base")
+                    .query(q -> q.term(t -> t.field("documentInstanceId").value(documentInstanceId)))
+            );
+            return response.count();
+        } catch (Exception e) {
+            throw new RuntimeException("按实例统计文档失败", e);
         }
     }
 }

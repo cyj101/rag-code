@@ -8,11 +8,26 @@
       "fileMd5": {
         "type": "keyword"
       },
+      "documentInstanceId": {
+        "type": "keyword"
+      },
+      "parentId": {
+        "type": "keyword"
+      },
       "chunkId": {
         "type": "integer"
       },
       "pageNumber": {
         "type": "integer"
+      },
+      "charStart": {
+        "type": "integer"
+      },
+      "charEnd": {
+        "type": "integer"
+      },
+      "sectionPath": {
+        "type": "keyword"
       },
       "anchorText": {
         "type": "text",

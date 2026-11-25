@@ -529,6 +529,10 @@ public class UploadService {
         String fileType = getFileType(fileName);
         logger.info("开始合并文件分片 => fileMd5: {}, fileName: {}, fileType: {}, userId: {}", fileMd5, fileName, fileType, userId);
         try {
+            FileUpload fileUpload = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, userId)
+                    .orElseThrow(() -> new RuntimeException("文件记录不存在: " + fileMd5));
+            String instanceKey = "merged/" + fileUpload.getId();
+
             // 查询所有分片信息
             logger.debug("查询分片信息 => fileMd5: {}, fileName: {}", fileMd5, fileName);
             List<ChunkInfo> chunks = chunkInfoRepository.findByFileMd5OrderByChunkIndexAsc(fileMd5);
@@ -568,9 +572,10 @@ public class UploadService {
             }
             logger.info("分片检查完成，所有分片都存在 => fileMd5: {}, fileName: {}, fileType: {}", fileMd5, fileName, fileType);
             
-            // 使用 MD5 作为 MinIO 对象路径，确保同名不同内容的文件不会互相覆盖
-            String mergedPath = "merged/" + fileMd5;
-            logger.info("开始合并分片 => fileMd5: {}, fileName: {}, fileType: {}, 合并后路径: {}", fileMd5, fileName, fileType, mergedPath);
+            // 使用文档实例 ID 作为 MinIO 对象路径，保证同内容不同用户的文件互不覆盖
+            String mergedPath = instanceKey;
+            logger.info("开始合并分片 => fileMd5: {}, fileName: {}, fileType: {}, documentInstanceId: {}, 合并后路径: {}",
+                    fileMd5, fileName, fileType, fileUpload.getId(), mergedPath);
             
             try {
                 // 合并分片
@@ -624,11 +629,6 @@ public class UploadService {
 
                 // 更新文件状态
                 logger.info("更新文件状态为已完成 => fileMd5: {}, fileName: {}, fileType: {}, userId: {}", fileMd5, fileName, fileType, userId);
-                FileUpload fileUpload = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, userId)
-                        .orElseThrow(() -> {
-                            logger.error("更新文件状态失败，文件记录不存在 => fileMd5: {}, fileName: {}", fileMd5, fileName);
-                            return new RuntimeException("文件记录不存在: " + fileMd5);
-                        });
                 fileUpload.setStatus(FileUpload.STATUS_COMPLETED);
                 fileUpload.setMergedAt(LocalDateTime.now());
                 fileUploadRepository.save(fileUpload);
@@ -636,7 +636,7 @@ public class UploadService {
 
                 // 生成预签名 URL（有效期为 1 小时）
                 logger.info("开始生成预签名URL => fileMd5: {}, fileName: {}, path: {}", fileMd5, fileName, mergedPath);
-                String presignedUrl = generateMergedObjectUrl(fileMd5);
+                String presignedUrl = generateMergedObjectUrl(fileUpload);
                 logger.info("预签名URL已生成 => fileMd5: {}, fileName: {}, fileType: {}, URL: {}", fileMd5, fileName, fileType, presignedUrl);
                 
                 return presignedUrl;
@@ -670,6 +670,75 @@ public class UploadService {
                         .expiry(1, TimeUnit.HOURS)
                         .build()
         );
+    }
+
+    /**
+     * 按文档实例读取合并后的原始文件；优先实例 key，其次回退到旧的 MD5 / 文件名 key。
+     */
+    public GetObjectResponse getMergedFileStream(FileUpload fileUpload) throws Exception {
+        List<String> candidates = List.of(
+                "merged/" + fileUpload.getId(),
+                "merged/" + fileUpload.getFileMd5(),
+                "merged/" + fileUpload.getFileName()
+        );
+        Exception last = null;
+        for (String objectName : candidates) {
+            try {
+                return minioClient.getObject(GetObjectArgs.builder()
+                        .bucket("uploads")
+                        .object(objectName)
+                        .build());
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new Exception("merged object not found for instance " + fileUpload.getId());
+    }
+
+    public String generateMergedObjectUrl(FileUpload fileUpload) throws Exception {
+        List<String> candidates = List.of(
+                "merged/" + fileUpload.getId(),
+                "merged/" + fileUpload.getFileMd5(),
+                "merged/" + fileUpload.getFileName()
+        );
+        Exception last = null;
+        for (String objectName : candidates) {
+            try {
+                return minioClient.getPresignedObjectUrl(
+                        GetPresignedObjectUrlArgs.builder()
+                                .method(Method.GET)
+                                .bucket("uploads")
+                                .object(objectName)
+                                .expiry(1, TimeUnit.HOURS)
+                                .build()
+                );
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new Exception("merged object not found for instance " + fileUpload.getId());
+    }
+
+    /**
+     * 删除文档实例对应的 MinIO 对象（实例 key + 仅在无其他实例共享时的旧 MD5 key）。
+     */
+    public void removeMergedObject(FileUpload fileUpload) {
+        removeObjectQuietly("merged/" + fileUpload.getId());
+        if (fileUploadRepository.countByFileMd5(fileUpload.getFileMd5()) <= 1) {
+            removeObjectQuietly("merged/" + fileUpload.getFileMd5());
+        }
+    }
+
+    private void removeObjectQuietly(String objectName) {
+        try {
+            minioClient.removeObject(RemoveObjectArgs.builder()
+                    .bucket("uploads")
+                    .object(objectName)
+                    .build());
+            logger.info("成功从 MinIO 删除对象: {}", objectName);
+        } catch (Exception e) {
+            logger.warn("从 MinIO 删除对象失败（忽略继续）: {}, error={}", objectName, e.getMessage());
+        }
     }
 
     /**

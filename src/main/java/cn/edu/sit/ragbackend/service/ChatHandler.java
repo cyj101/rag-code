@@ -34,7 +34,6 @@ import java.util.concurrent.RejectedExecutionException;
 public class ChatHandler {
     
     private static final Logger logger = LoggerFactory.getLogger(ChatHandler.class);
-    private static final int MAX_CONTEXT_SNIPPET_LEN = 300;
     private static final int MAX_MATCHED_CHUNK_LEN = 800;
     private static final int MAX_EVIDENCE_SNIPPET_LEN = 160;
     private final RedisTemplate<String, String> redisTemplate;
@@ -43,6 +42,7 @@ public class ChatHandler {
     private final RateLimitService rateLimitService;
     private final ThreadPoolTaskExecutor chatMonitorExecutor;
     private final ObjectMapper objectMapper;
+    private final RagContextAssembler contextAssembler;
     
     // 用于存储每个会话的完整响应
     private final Map<String, StringBuilder> responseBuilders = new ConcurrentHashMap<>();
@@ -57,11 +57,13 @@ public class ChatHandler {
                       HybridSearchService searchService,
                       LlmProviderRouter llmProviderRouter,
                       RateLimitService rateLimitService,
+                      RagContextAssembler contextAssembler,
                       @Qualifier("chatMonitorExecutor") ThreadPoolTaskExecutor chatMonitorExecutor) {
         this.redisTemplate = redisTemplate;
         this.searchService = searchService;
         this.llmProviderRouter = llmProviderRouter;
         this.rateLimitService = rateLimitService;
+        this.contextAssembler = contextAssembler;
         this.chatMonitorExecutor = chatMonitorExecutor;
         this.objectMapper = new ObjectMapper();
     }
@@ -288,8 +290,12 @@ public class ChatHandler {
             ReferenceInfo detail = entry.getValue();
             Map<String, Object> item = new HashMap<>();
             item.put("fileMd5", detail.fileMd5());
+            item.put("documentInstanceId", detail.documentInstanceId());
+            item.put("parentId", detail.parentId());
             item.put("fileName", detail.fileName());
             item.put("pageNumber", detail.pageNumber());
+            item.put("charStart", detail.charStart());
+            item.put("charEnd", detail.charEnd());
             item.put("anchorText", detail.anchorText());
             item.put("retrievalMode", detail.retrievalMode());
             item.put("retrievalLabel", detail.retrievalLabel());
@@ -311,33 +317,17 @@ public class ChatHandler {
 
         // 创建当前会话的引用映射
         Map<Integer, ReferenceInfo> referenceMapping = new HashMap<>();
-
-        StringBuilder context = new StringBuilder();
-        for (int i = 0; i < searchResults.size(); i++) {
-            SearchResult result = searchResults.get(i);
-            String snippet = result.getTextContent();
-            if (snippet.length() > MAX_CONTEXT_SNIPPET_LEN) {
-                snippet = snippet.substring(0, MAX_CONTEXT_SNIPPET_LEN) + "…";
-            }
-            String fileLabel = result.getFileName() != null ? result.getFileName() : "unknown";
+        RagContextAssembler.Assembly assembly = contextAssembler.assemble(searchResults);
+        for (RagContextAssembler.AssemblyItem item : assembly.items()) {
+            SearchResult result = item.child();
             String fileMd5 = result.getFileMd5();
-
-            // 格式：[1] (test1.txt | 第5页) 文件内容... 或 [1] (test1.txt) 文件内容...
-            // 有页码时显示页码，方便AI引用
-            Integer pageNum = result.getPageNumber();
-            if (pageNum != null && pageNum > 0) {
-                context.append(String.format("[%d] (%s | 第%d页) %s\n", i + 1, fileLabel, pageNum, snippet));
-            } else {
-                context.append(String.format("[%d] (%s) %s\n", i + 1, fileLabel, snippet));
-            }
-
-            // 保存引用编号到MD5的映射
             if (fileMd5 != null) {
-                ReferenceInfo detail = buildReferenceInfo(result, fileLabel, userMessage);
-                referenceMapping.put(i + 1, detail);
+                ReferenceInfo detail = buildReferenceInfo(result, item.fileName(), userMessage);
+                referenceMapping.put(item.number(), detail);
                 // 详细日志：记录每个引用编号的映射关系
-                logger.info("引用映射: sessionId={}, 引用编号#{}={}, 文件名={}, MD5={}, page={}, retrievalMode={}, chunkId={}",
-                    sessionId, i + 1, fileLabel, fileMd5, result.getPageNumber(), detail.retrievalMode(), detail.chunkId());
+                logger.info("引用映射: sessionId={}, 引用编号#{}={}, 文件名={}, MD5={}, page={}, retrievalMode={}, chunkId={}, documentInstanceId={}, parentId={}",
+                    sessionId, item.number(), item.fileName(), fileMd5, result.getPageNumber(),
+                    detail.retrievalMode(), detail.chunkId(), detail.documentInstanceId(), detail.parentId());
             }
         }
 
@@ -345,7 +335,7 @@ public class ChatHandler {
         sessionReferenceMappings.put(sessionId, referenceMapping);
         logger.info("保存会话 {} 的引用映射，共 {} 条: {}", sessionId, referenceMapping.size(), referenceMapping);
 
-        return context.toString();
+        return assembly.context();
     }
 
     private void sendResponseChunk(WebSocketSession session, String chunk) {
@@ -497,8 +487,12 @@ public class ChatHandler {
 
         return new ReferenceInfo(
                 result.getFileMd5(),
+                result.getDocumentInstanceId(),
+                result.getParentId(),
                 fileLabel,
                 result.getPageNumber(),
+                result.getCharStart(),
+                result.getCharEnd(),
                 result.getAnchorText(),
                 result.getRetrievalMode(),
                 buildRetrievalLabel(result.getRetrievalMode()),
@@ -569,8 +563,12 @@ public class ChatHandler {
 
     public record ReferenceInfo(
             String fileMd5,
+            String documentInstanceId,
+            String parentId,
             String fileName,
             Integer pageNumber,
+            Integer charStart,
+            Integer charEnd,
             String anchorText,
             String retrievalMode,
             String retrievalLabel,

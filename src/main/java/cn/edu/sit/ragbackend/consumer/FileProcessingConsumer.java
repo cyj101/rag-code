@@ -59,13 +59,20 @@ public class FileProcessingConsumer {
                 fileStream = new BufferedInputStream(fileStream);
             }
 
+            // 解析稳定的文档实例身份：优先 file_upload.id，避免同内容跨用户共享身份
+            String documentInstanceId = fileUploadRepository
+                    .findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(task.getFileMd5(), task.getUserId())
+                    .map(fileUpload -> String.valueOf(fileUpload.getId()))
+                    .orElse(task.getFileMd5());
+
             // 解析文件
-            parseService.parseAndSave(task.getFileMd5(), fileStream, 
+            parseService.parseAndSave(documentInstanceId, task.getFileMd5(), fileStream,
                     task.getUserId(), task.getOrgTag(), task.isPublic());
             log.info("文件解析完成，fileMd5: {}", task.getFileMd5());
 
             // 向量化处理
             VectorizationService.VectorizationUsageResult vectorizationResult = vectorizationService.vectorizeWithUsage(
+                    documentInstanceId,
                     task.getFileMd5(),
                     task.getUserId(),
                     task.getOrgTag(),

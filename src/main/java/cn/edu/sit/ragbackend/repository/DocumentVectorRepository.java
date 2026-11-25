@@ -11,7 +11,13 @@ import java.util.List;
 public interface DocumentVectorRepository extends JpaRepository<DocumentVector, Long> {
     List<DocumentVector> findByFileMd5(String fileMd5); // 查询某文件的所有分块
 
+    List<DocumentVector> findByDocumentInstanceIdOrderByChunkIdAsc(String documentInstanceId);
+
+    List<DocumentVector> findByParentIdOrderByChunkIdAsc(Long parentId);
+
     long countByFileMd5(String fileMd5);
+
+    long countByDocumentInstanceId(String documentInstanceId);
 
     long countByFileMd5AndPageNumberIsNotNull(String fileMd5);
     
@@ -24,4 +30,12 @@ public interface DocumentVectorRepository extends JpaRepository<DocumentVector, 
     @Modifying
     @Query(value = "DELETE FROM document_vectors WHERE file_md5 = ?1", nativeQuery = true)
     void deleteByFileMd5(String fileMd5);
+
+    /**
+     * 删除指定文档实例的所有子块
+     */
+    @Transactional
+    @Modifying
+    @Query(value = "DELETE FROM document_vectors WHERE document_instance_id = ?1", nativeQuery = true)
+    void deleteByDocumentInstanceId(String documentInstanceId);
 }

@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch.indices.CreateIndexRequest;
 import co.elastic.clients.elasticsearch.indices.ExistsRequest;
+import co.elastic.clients.elasticsearch.indices.PutMappingRequest;
 import org.apache.http.ConnectionClosedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -86,6 +87,33 @@ public class EsIndexInitializer implements CommandLineRunner {
             createIndex();
         } else {
             logger.info("索引 'knowledge_base' 已存在");
+            ensureStageOneFieldMappings();
+        }
+    }
+
+    /**
+     * 对已存在索引幂等补充阶段 1 新增字段的映射（keyword/integer），
+     * 避免动态映射把实例身份/父块 ID 误判为 text。
+     */
+    private void ensureStageOneFieldMappings() throws Exception {
+        String mappingJson = """
+                {
+                  "properties": {
+                    "documentInstanceId": { "type": "keyword" },
+                    "parentId": { "type": "keyword" },
+                    "charStart": { "type": "integer" },
+                    "charEnd": { "type": "integer" },
+                    "sectionPath": { "type": "keyword" }
+                  }
+                }
+                """;
+        try {
+            esClient.indices().putMapping(PutMappingRequest.of(p -> p
+                    .index("knowledge_base")
+                    .withJson(new StringReader(mappingJson))));
+            logger.info("索引 'knowledge_base' 阶段 1 字段映射已补齐");
+        } catch (Exception e) {
+            logger.warn("补齐阶段 1 字段映射失败（可能已存在），继续启动: {}", e.getMessage());
         }
     }
 

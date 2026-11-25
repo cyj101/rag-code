@@ -125,6 +125,9 @@ ai:
     ref-start: "<<REF>>"
     ref-end: "<<END>>"
     no-result-text: "（本轮无检索结果）"
+    # 上下文构造预算：检索命中子块后按 parentId 去重并扩展父块，再按 Token/字符预算裁剪
+    max-context-item-chars: ${AI_PROMPT_MAX_CONTEXT_ITEM_CHARS:2000}
+    max-context-total-chars: ${AI_PROMPT_MAX_CONTEXT_TOTAL_CHARS:8000}
   generation:
     temperature: ${AI_GENERATION_TEMPERATURE:0.3}
     max-tokens: ${AI_GENERATION_MAX_TOKENS:2000}
@@ -141,8 +144,12 @@ eval:
 
 file:
   parsing:
-    chunk-size: 512
-    parent-chunk-size: 1048576
+    # 子块字符数（检索与 ES 索引的最小单元）
+    chunk-size: ${FILE_PARSING_CHUNK_SIZE:400}
+    # 父块字符数（父块正文存 MySQL，检索命中子块后扩展回父块）
+    parent-chunk-size: ${FILE_PARSING_PARENT_CHUNK_SIZE:1600}
+    # 子块 overlap 字符数（约 15%~20%，优先落在句子边界）
+    child-overlap-chars: ${FILE_PARSING_CHILD_OVERLAP_CHARS:100}
     buffer-size: 8192
     max-memory-threshold: 0.8
 

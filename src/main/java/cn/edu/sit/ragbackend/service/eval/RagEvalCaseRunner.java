@@ -3,11 +3,13 @@ package cn.edu.sit.ragbackend.service.eval;
 import cn.edu.sit.ragbackend.entity.SearchResult;
 import cn.edu.sit.ragbackend.service.HybridSearchService;
 import cn.edu.sit.ragbackend.service.LlmProviderRouter;
+import cn.edu.sit.ragbackend.service.RagContextAssembler;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -20,7 +22,6 @@ import java.util.regex.Pattern;
 public class RagEvalCaseRunner {
 
     public static final String EVAL_REQUESTER_ID = "system-eval";
-    private static final int MAX_CONTEXT_ITEM_CHARS = 300;
     private static final int GENERATION_MAX_TOKENS = 1200;
     private static final int JUDGE_MAX_TOKENS = 700;
     private static final Pattern CITATION_PATTERN =
@@ -41,6 +42,7 @@ public class RagEvalCaseRunner {
 
     private final HybridSearchService hybridSearchService;
     private final LlmProviderRouter llmProviderRouter;
+    private final RagContextAssembler contextAssembler;
     private final ObjectMapper objectMapper;
 
     @Value("${eval.human-review-sample-rate:0.1}")
@@ -51,9 +53,11 @@ public class RagEvalCaseRunner {
 
     public RagEvalCaseRunner(HybridSearchService hybridSearchService,
                              LlmProviderRouter llmProviderRouter,
+                             RagContextAssembler contextAssembler,
                              ObjectMapper objectMapper) {
         this.hybridSearchService = hybridSearchService;
         this.llmProviderRouter = llmProviderRouter;
+        this.contextAssembler = contextAssembler;
         this.objectMapper = objectMapper;
     }
 
@@ -107,7 +111,8 @@ public class RagEvalCaseRunner {
                 : RetrievalMetrics.evidenceRecall(results, evalCase, topK);
         Boolean retrievalHit = evalCase.unanswerable() ? null : goldRank > 0;
         List<EvalCaseResult.RetrievedItem> retrievedItems = toRetrievedItems(results, evalCase);
-        String context = buildContext(results);
+        RagContextAssembler.Assembly assembly = contextAssembler.assemble(results);
+        String context = assembly.context();
 
         long generationStarted = System.nanoTime();
         LlmProviderRouter.CompletionResult generation;
@@ -168,7 +173,7 @@ public class RagEvalCaseRunner {
         long judgeMs = elapsedMs(judgeStarted);
         EvalDiagnosis diagnosis = EvalDiagnosis.classify(retrievalHit, true, verdict);
         ReviewDecision review = reviewDecision(evalCase.id(), diagnosis, verdict.correct());
-        EvalCaseResult.CitationMetrics citations = citationMetrics(generation.content(), results, evalCase);
+        EvalCaseResult.CitationMetrics citations = citationMetrics(generation.content(), results, evalCase, assembly);
 
         return new CaseOutcome(
                 new EvalCaseResult(
@@ -233,31 +238,11 @@ public class RagEvalCaseRunner {
         return items;
     }
 
-    private String buildContext(List<SearchResult> results) {
-        StringBuilder context = new StringBuilder();
-        for (int index = 0; index < results.size(); index++) {
-            SearchResult result = results.get(index);
-            String text = result.getTextContent() == null ? "" : result.getTextContent();
-            if (text.length() > MAX_CONTEXT_ITEM_CHARS) {
-                text = text.substring(0, MAX_CONTEXT_ITEM_CHARS) + "…";
-            }
-            String fileName = result.getFileName() == null ? "unknown" : result.getFileName();
-            if (result.getPageNumber() != null && result.getPageNumber() > 0) {
-                context.append('[').append(index + 1).append("] (")
-                        .append(fileName).append(" | 第").append(result.getPageNumber()).append("页) ")
-                        .append(text).append('\n');
-            } else {
-                context.append('[').append(index + 1).append("] (")
-                        .append(fileName).append(") ").append(text).append('\n');
-            }
-        }
-        return context.toString().trim();
-    }
-
     private EvalCaseResult.CitationMetrics citationMetrics(
             String answer,
             List<SearchResult> results,
-            EvalCase evalCase
+            EvalCase evalCase,
+            RagContextAssembler.Assembly assembly
     ) {
         Set<Integer> mentioned = new LinkedHashSet<>();
         Matcher matcher = CITATION_PATTERN.matcher(answer == null ? "" : answer);
@@ -268,16 +253,28 @@ public class RagEvalCaseRunner {
                 // Ignore malformed reference numbers.
             }
         }
-        int valid = (int) mentioned.stream().filter(number -> number >= 1 && number <= results.size()).count();
+        int itemCount = assembly.items().size();
+        int valid = (int) mentioned.stream().filter(number -> number >= 1 && number <= itemCount).count();
         int invalid = mentioned.size() - valid;
         double precision = mentioned.isEmpty() ? 0d : (double) valid / mentioned.size();
+
+        Map<String, Integer> keyToItem = new HashMap<>();
+        for (RagContextAssembler.AssemblyItem item : assembly.items()) {
+            keyToItem.put(RagContextAssembler.dedupKey(item.child()), item.number());
+        }
+
         Set<Integer> goldPositions = new LinkedHashSet<>();
         for (int index = 0; index < results.size(); index++) {
             if (RetrievalMetrics.isGold(results.get(index), evalCase)) {
                 goldPositions.add(index + 1);
             }
         }
-        long coveredGold = goldPositions.stream().filter(mentioned::contains).count();
+        long coveredGold = goldPositions.stream()
+                .filter(position -> {
+                    Integer itemNumber = keyToItem.get(RagContextAssembler.dedupKey(results.get(position - 1)));
+                    return itemNumber != null && mentioned.contains(itemNumber);
+                })
+                .count();
         double coverage = goldPositions.isEmpty() ? 0d : (double) coveredGold / goldPositions.size();
         return new EvalCaseResult.CitationMetrics(
                 mentioned.size(), valid, invalid, precision, coverage

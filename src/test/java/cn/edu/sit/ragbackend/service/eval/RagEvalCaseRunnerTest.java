@@ -3,6 +3,7 @@ package cn.edu.sit.ragbackend.service.eval;
 import cn.edu.sit.ragbackend.entity.SearchResult;
 import cn.edu.sit.ragbackend.service.HybridSearchService;
 import cn.edu.sit.ragbackend.service.LlmProviderRouter;
+import cn.edu.sit.ragbackend.service.RagContextAssembler;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -30,6 +31,9 @@ class RagEvalCaseRunnerTest {
     @Mock
     private LlmProviderRouter llmProviderRouter;
 
+    @Mock
+    private RagContextAssembler contextAssembler;
+
     @Test
     void generatesAnswersAndClassifiesSuccessfulCases() {
         EvalCase evalCase = new EvalCase(
@@ -52,6 +56,10 @@ class RagEvalCaseRunnerTest {
         when(hybridSearchService.searchWithPermission(
                 eq("问题"), eq("1"), eq(RagEvalCaseRunner.EVAL_REQUESTER_ID), eq(5)
         )).thenReturn(List.of(hit));
+        when(contextAssembler.assemble(anyList())).thenReturn(new RagContextAssembler.Assembly(
+                "[1] (policy.md) 正确事实",
+                List.of(new RagContextAssembler.AssemblyItem(1, hit, "正确事实", "policy.md", null))
+        ));
         when(llmProviderRouter.completeRag(
                 eq(RagEvalCaseRunner.EVAL_REQUESTER_ID), eq("问题"), anyString(), anyInt()
         )).thenReturn(new LlmProviderRouter.CompletionResult("正确事实 (来源#1: policy.md)", 10, 12, "generator"));
@@ -63,7 +71,7 @@ class RagEvalCaseRunnerTest {
         ));
 
         RagEvalCaseRunner.CaseOutcome outcome =
-                new RagEvalCaseRunner(hybridSearchService, llmProviderRouter, new ObjectMapper())
+                new RagEvalCaseRunner(hybridSearchService, llmProviderRouter, contextAssembler, new ObjectMapper())
                         .run(evalCase, "1", 5);
 
         assertTrue(outcome.result().retrievalHit());

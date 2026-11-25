@@ -23,6 +23,42 @@ public class DocumentVector {
     @Column(nullable = false)
     private Integer chunkId;
 
+    /**
+     * 父块 ID，关联 document_parent_chunks.id
+     */
+    @Column(name = "parent_id")
+    private Long parentId;
+
+    /**
+     * 稳定的文档实例身份（对应 file_upload.id），用于跨用户隔离与删除/重建
+     */
+    @Column(name = "document_instance_id", length = 64)
+    private String documentInstanceId;
+
+    /**
+     * 子块在父块正文中的起始字符偏移
+     */
+    @Column(name = "char_start")
+    private Integer charStart;
+
+    /**
+     * 子块在父块正文中的结束字符偏移（不含）
+     */
+    @Column(name = "char_end")
+    private Integer charEnd;
+
+    /**
+     * 子块正文的 SHA-256，用于幂等与完整性校验
+     */
+    @Column(name = "content_hash", length = 64)
+    private String contentHash;
+
+    /**
+     * 章节路径（从父块继承，供 ES 子块索引）
+     */
+    @Column(name = "section_path", length = 512)
+    private String sectionPath;
+
     @Lob
     private String textContent;
 

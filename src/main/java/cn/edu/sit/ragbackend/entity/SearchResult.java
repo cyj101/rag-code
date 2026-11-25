@@ -5,6 +5,8 @@ import lombok.Data;
 @Data
 public class SearchResult {
     private String fileMd5;    // 文件指纹
+    private String documentInstanceId; // 文档实例身份（file_upload.id）
+    private String parentId;   // 父块 ID
     private Integer chunkId;   // 文本分块序号
     private String textContent; // 文本内容
     private Double score;      // 搜索得分
@@ -13,6 +15,9 @@ public class SearchResult {
     private String orgTag;     // 组织标签
     private Boolean isPublic;  // 是否公开
     private Integer pageNumber; // PDF 页码
+    private Integer charStart;  // 子块在父块中的起始偏移
+    private Integer charEnd;    // 子块在父块中的结束偏移
+    private String sectionPath; // 章节路径
     private String anchorText; // 页内定位锚点
     private String retrievalMode; // 召回方式
     private String matchedChunkText; // 命中的 chunk 原文
@@ -41,7 +46,18 @@ public class SearchResult {
     public SearchResult(String fileMd5, Integer chunkId, String textContent, Double score, String userId, String orgTag,
                         boolean isPublic, String fileName, Integer pageNumber, String anchorText,
                         String retrievalMode, String matchedChunkText) {
+        this(fileMd5, null, null, chunkId, textContent, score, userId, orgTag, isPublic,
+                fileName, pageNumber, null, null, null, anchorText, retrievalMode, matchedChunkText);
+    }
+
+    public SearchResult(String fileMd5, String documentInstanceId, String parentId, Integer chunkId,
+                        String textContent, Double score, String userId, String orgTag,
+                        boolean isPublic, String fileName, Integer pageNumber,
+                        Integer charStart, Integer charEnd, String sectionPath,
+                        String anchorText, String retrievalMode, String matchedChunkText) {
         this.fileMd5 = fileMd5;
+        this.documentInstanceId = documentInstanceId;
+        this.parentId = parentId;
         this.chunkId = chunkId;
         this.textContent = textContent;
         this.score = score;
@@ -50,6 +66,9 @@ public class SearchResult {
         this.isPublic = isPublic;
         this.fileName = fileName;
         this.pageNumber = pageNumber;
+        this.charStart = charStart;
+        this.charEnd = charEnd;
+        this.sectionPath = sectionPath;
         this.anchorText = anchorText;
         this.retrievalMode = retrievalMode;
         this.matchedChunkText = matchedChunkText != null ? matchedChunkText : textContent;

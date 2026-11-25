@@ -1,13 +1,15 @@
 package cn.edu.sit.ragbackend.service;
 
+import cn.edu.sit.ragbackend.model.DocumentParentChunk;
 import cn.edu.sit.ragbackend.model.DocumentVector;
+import cn.edu.sit.ragbackend.repository.DocumentParentChunkRepository;
 import cn.edu.sit.ragbackend.repository.DocumentVectorRepository;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.tika.exception.TikaException;
 import org.apache.tika.metadata.Metadata;
-import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.AutoDetectParser;
+import org.apache.tika.parser.ParseContext;
 import org.apache.tika.sax.BodyContentHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,17 +18,29 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.xml.sax.SAXException;
 
-import java.io.*;
-import java.text.Normalizer;
+import java.io.BufferedInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import com.hankcs.hanlp.seg.common.Term;
-import com.hankcs.hanlp.tokenizer.StandardTokenizer;
 
+/**
+ * 文档解析与父子切块服务。
+ * <p>
+ * 产出两类数据：
+ * <ul>
+ *   <li>父块：document_parent_chunks，正文存 MySQL，按 documentInstanceId + parentIndex 组织；</li>
+ *   <li>子块：document_vectors，检索与 ES 索引的最小单元，带 parentId / charStart / charEnd / contentHash。</li>
+ * </ul>
+ * 子块之间按句子边界做 overlap，父块优先在段落边界切分；PDF 按页切父块。
+ */
 @Service
 public class ParseService {
 
@@ -39,73 +53,68 @@ public class ParseService {
     private DocumentVectorRepository documentVectorRepository;
 
     @Autowired
+    private DocumentParentChunkRepository documentParentChunkRepository;
+
+    @Autowired
     private UsageQuotaService usageQuotaService;
 
-    @Value("${file.parsing.chunk-size}")
+    @Value("${file.parsing.chunk-size:400}")
     private int chunkSize;
 
-    @Value("${file.parsing.parent-chunk-size:1048576}")
+    @Value("${file.parsing.parent-chunk-size:1600}")
     private int parentChunkSize;
-    
+
+    @Value("${file.parsing.child-overlap-chars:100}")
+    private int childOverlapChars;
+
     @Value("${file.parsing.buffer-size:8192}")
     private int bufferSize;
-    
+
     @Value("${file.parsing.max-memory-threshold:0.8}")
     private double maxMemoryThreshold;
-    
+
     public ParseService() {
-        // 无需初始化，StandardTokenizer是静态方法
     }
 
     /**
-     * 以流式方式解析文件，将内容分块并保存到数据库，以避免OOM。
-     * 采用"父文档-子切片"策略。
+     * 以稳定文档实例身份解析并保存父子块。
      *
-     * @param fileMd5    文件的MD5哈希值，用于唯一标识文件
-     * @param fileStream 文件输入流，用于读取文件内容
-     * @param userId     上传用户ID
-     * @param orgTag     组织标签
-     * @param isPublic   是否公开
-     * @throws IOException   如果文件读取过程中发生错误
-     * @throws TikaException 如果文件解析过程中发生错误
+     * @param documentInstanceId 文档实例身份（对应 file_upload.id），保证跨用户隔离
      */
-    public void parseAndSave(String fileMd5, InputStream fileStream,
-            String userId, String orgTag, boolean isPublic) throws IOException, TikaException {
-        logger.info("开始流式解析文件，fileMd5: {}, userId: {}, orgTag: {}, isPublic: {}",
-                fileMd5, userId, orgTag, isPublic);
-        
+    public void parseAndSave(String documentInstanceId, String fileMd5, InputStream fileStream,
+                             String userId, String orgTag, boolean isPublic) throws IOException, TikaException {
+        logger.info("开始解析文件，documentInstanceId: {}, fileMd5: {}, userId: {}, orgTag: {}, isPublic: {}",
+                documentInstanceId, fileMd5, userId, orgTag, isPublic);
         checkMemoryThreshold();
 
         try (BufferedInputStream bufferedStream = new BufferedInputStream(fileStream, bufferSize)) {
             if (isPdfDocument(bufferedStream)) {
-                parsePdfAndSave(fileMd5, bufferedStream, userId, orgTag, isPublic);
-                logger.info("PDF 文件页级解析和入库完成，fileMd5: {}", fileMd5);
+                parsePdfAndSave(documentInstanceId, fileMd5, bufferedStream, userId, orgTag, isPublic);
+                logger.info("PDF 页级解析完成，documentInstanceId: {}", documentInstanceId);
                 return;
             }
 
-            // 创建一个流式处理器，它会在内部处理父块的切分和子块的保存
-            StreamingContentHandler handler = new StreamingContentHandler(fileMd5, userId, orgTag, isPublic);
-            Metadata metadata = new Metadata();
-            ParseContext context = new ParseContext();
-            AutoDetectParser parser = new AutoDetectParser();
-
-            // Tika的parse方法会驱动整个流式处理过程
-            // 当handler的characters方法接收到足够数据时，会触发分块、切片和保存
-            parser.parse(bufferedStream, handler, metadata, context);
-
-            logger.info("文件流式解析和入库完成，fileMd5: {}", fileMd5);
-
+            String fullText = extractTextWithTika(bufferedStream);
+            processDocumentText(documentInstanceId, fileMd5, fullText, userId, orgTag, isPublic, null);
+            logger.info("文本解析完成，documentInstanceId: {}, 正文长度: {}", documentInstanceId, fullText.length());
         } catch (SAXException e) {
-            logger.error("文档解析失败，fileMd5: {}", fileMd5, e);
+            logger.error("文档解析失败，documentInstanceId: {}", documentInstanceId, e);
             throw new RuntimeException("文档解析失败", e);
         }
+    }
+
+    /**
+     * 兼容旧调用：无 file_upload 实例时，退化为以 fileMd5 作为实例身份（仅用于独立解析接口）。
+     */
+    public void parseAndSave(String fileMd5, InputStream fileStream,
+                             String userId, String orgTag, boolean isPublic) throws IOException, TikaException {
+        parseAndSave(fileMd5, fileMd5, fileStream, userId, orgTag, isPublic);
     }
 
     /**
      * 兼容旧版本的解析方法
      */
     public void parseAndSave(String fileMd5, InputStream fileStream) throws IOException, TikaException {
-        // 使用默认值调用新方法
         parseAndSave(fileMd5, fileStream, "unknown", "DEFAULT", false);
     }
 
@@ -117,13 +126,9 @@ public class ParseService {
             if (isPdfDocument(bufferedStream)) {
                 return estimatePdfEmbeddingUsage(bufferedStream);
             }
-
-            StreamingEstimateHandler handler = new StreamingEstimateHandler();
-            Metadata metadata = new Metadata();
-            ParseContext context = new ParseContext();
-            AutoDetectParser parser = new AutoDetectParser();
-            parser.parse(bufferedStream, handler, metadata, context);
-            return handler.snapshot();
+            String fullText = extractTextWithTika(bufferedStream);
+            List<String> children = collectChildren(fullText);
+            return new EmbeddingEstimate(usageQuotaService.estimateEmbeddingTokens(children), children.size());
         } catch (SAXException e) {
             logger.error("文档 Embedding Token 估算失败", e);
             throw new RuntimeException("文档 Embedding Token 估算失败", e);
@@ -133,161 +138,39 @@ public class ParseService {
     private void checkMemoryThreshold() {
         Runtime runtime = Runtime.getRuntime();
         long maxMemory = runtime.maxMemory();
-        long totalMemory = runtime.totalMemory();
-        long freeMemory = runtime.freeMemory();
-        long usedMemory = totalMemory - freeMemory;
-        
+        long usedMemory = runtime.totalMemory() - runtime.freeMemory();
         double memoryUsage = (double) usedMemory / maxMemory;
-        
+
         if (memoryUsage > maxMemoryThreshold) {
             logger.warn("内存使用率过高: {:.2f}%, 触发垃圾回收", memoryUsage * 100);
             System.gc();
-            
-            // 重新检查
             usedMemory = runtime.totalMemory() - runtime.freeMemory();
             memoryUsage = (double) usedMemory / maxMemory;
-            
             if (memoryUsage > maxMemoryThreshold) {
-                throw new RuntimeException("内存不足，无法处理大文件。当前使用率: " + 
-                    String.format("%.2f%%", memoryUsage * 100));
+                throw new RuntimeException("内存不足，无法处理大文件。当前使用率: "
+                        + String.format("%.2f%%", memoryUsage * 100));
             }
         }
     }
-    
-    /**
-     * 内部流式内容处理器，实现了父子文档切分策略的核心逻辑。
-     * Tika解析器会调用characters方法，当累积的文本达到"父块"大小时，
-     * 就触发processParentChunk方法，进行"子切片"的生成和入库。
-     */
-    private class StreamingContentHandler extends BodyContentHandler {
-        private final StringBuilder buffer = new StringBuilder();
-        private final String fileMd5;
-        private final String userId;
-        private final String orgTag;
-        private final boolean isPublic;
-        private int savedChunkCount = 0;
 
-        public StreamingContentHandler(String fileMd5, String userId, String orgTag, boolean isPublic) {
-            super(-1); // 禁用Tika的内部写入限制，我们自己管理缓冲区
-            this.fileMd5 = fileMd5;
-            this.userId = userId;
-            this.orgTag = orgTag;
-            this.isPublic = isPublic;
-        }
-
-        @Override
-        public void characters(char[] ch, int start, int length) {
-            buffer.append(ch, start, length);
-            if (buffer.length() >= parentChunkSize) {
-                processParentChunk();
-            }
-        }
-
-        @Override
-        public void endDocument() {
-            // 处理文档末尾剩余的最后一部分内容
-            if (buffer.length() > 0) {
-                processParentChunk();
-            }
-        }
-
-        private void processParentChunk() {
-            String parentChunkText = buffer.toString();
-            logger.debug("处理父文本块，大小: {} bytes", parentChunkText.length());
-
-            // 1. 将父块分割成更小的、有语义的子切片
-            List<String> childChunks = ParseService.this.splitTextIntoChunksWithSemantics(parentChunkText, chunkSize);
-
-            // 2. 将子切片批量保存到数据库
-            this.savedChunkCount = ParseService.this.saveChildChunks(
-                    fileMd5, childChunks, userId, orgTag, isPublic, this.savedChunkCount, null
-            );
-
-            // 3. 清空缓冲区，为下一个父块做准备
-            buffer.setLength(0);
-        }
+    private String extractTextWithTika(BufferedInputStream bufferedStream)
+            throws IOException, SAXException, TikaException {
+        BodyContentHandler handler = new BodyContentHandler(-1);
+        AutoDetectParser parser = new AutoDetectParser();
+        parser.parse(bufferedStream, handler, new Metadata(), new ParseContext());
+        return handler.toString();
     }
 
-    private class StreamingEstimateHandler extends BodyContentHandler {
-        private final StringBuilder buffer = new StringBuilder();
-        private long estimatedTokens = 0L;
-        private int estimatedChunkCount = 0;
-
-        private StreamingEstimateHandler() {
-            super(-1);
-        }
-
-        @Override
-        public void characters(char[] ch, int start, int length) {
-            buffer.append(ch, start, length);
-            if (buffer.length() >= parentChunkSize) {
-                processParentChunk();
-            }
-        }
-
-        @Override
-        public void endDocument() {
-            if (buffer.length() > 0) {
-                processParentChunk();
-            }
-        }
-
-        private void processParentChunk() {
-            List<String> childChunks = ParseService.this.splitTextIntoChunksWithSemantics(buffer.toString(), chunkSize);
-            estimatedChunkCount += childChunks.size();
-            estimatedTokens += usageQuotaService.estimateEmbeddingTokens(childChunks);
-            buffer.setLength(0);
-        }
-
-        private EmbeddingEstimate snapshot() {
-            return new EmbeddingEstimate(estimatedTokens, estimatedChunkCount);
-        }
-    }
-
-    /**
-     * 将子切片列表保存到数据库。
-     *
-     * @param fileMd5         文件的 MD5 哈希值
-     * @param chunks          子切片文本列表
-     * @param userId          上传用户ID
-     * @param orgTag          组织标签
-     * @param isPublic        是否公开
-     * @param startingChunkId 当前批次的起始分片ID
-     * @return 保存后总的分片数量
-     */
-    private int saveChildChunks(String fileMd5, List<String> chunks,
-            String userId, String orgTag, boolean isPublic, int startingChunkId, Integer pageNumber) {
-        int currentChunkId = startingChunkId;
-        for (String chunk : chunks) {
-            currentChunkId++;
-            var vector = new DocumentVector();
-            vector.setFileMd5(fileMd5);
-            vector.setChunkId(currentChunkId);
-            vector.setTextContent(chunk);
-            vector.setPageNumber(pageNumber);
-            vector.setAnchorText(buildAnchorText(chunk));
-            vector.setUserId(userId);
-            vector.setOrgTag(orgTag);
-            vector.setPublic(isPublic);
-            documentVectorRepository.save(vector);
-        }
-        logger.info("成功保存 {} 个子切片到数据库", chunks.size());
-        return currentChunkId;
-    }
-
-    private void parsePdfAndSave(String fileMd5, InputStream fileStream, String userId, String orgTag, boolean isPublic) throws IOException {
+    private void parsePdfAndSave(String documentInstanceId, String fileMd5, InputStream fileStream,
+                                 String userId, String orgTag, boolean isPublic) throws IOException {
         try (PDDocument document = PDDocument.load(fileStream)) {
-            int savedChunkCount = 0;
-
             List<String> cleanedPageTexts = extractCleanPdfPageTexts(document);
             for (int pageNumber = 1; pageNumber <= cleanedPageTexts.size(); pageNumber++) {
                 String pageText = cleanedPageTexts.get(pageNumber - 1);
                 if (pageText == null || pageText.isBlank()) {
                     continue;
                 }
-
-                List<String> childChunks = splitTextIntoChunksWithSemantics(pageText, chunkSize);
-                savedChunkCount = saveChildChunks(fileMd5, childChunks, userId, orgTag, isPublic, savedChunkCount, pageNumber);
+                processDocumentText(documentInstanceId, fileMd5, pageText, userId, orgTag, isPublic, pageNumber);
             }
         }
     }
@@ -296,49 +179,237 @@ public class ParseService {
         try (PDDocument document = PDDocument.load(fileStream)) {
             long estimatedTokens = 0L;
             int estimatedChunkCount = 0;
-
-            List<String> cleanedPageTexts = extractCleanPdfPageTexts(document);
-            for (String pageText : cleanedPageTexts) {
+            for (String pageText : extractCleanPdfPageTexts(document)) {
                 if (pageText == null || pageText.isBlank()) {
                     continue;
                 }
-
-                List<String> childChunks = splitTextIntoChunksWithSemantics(pageText, chunkSize);
-                estimatedChunkCount += childChunks.size();
-                estimatedTokens += usageQuotaService.estimateEmbeddingTokens(childChunks);
+                List<String> children = collectChildren(pageText);
+                estimatedChunkCount += children.size();
+                estimatedTokens += usageQuotaService.estimateEmbeddingTokens(children);
             }
-
             return new EmbeddingEstimate(estimatedTokens, estimatedChunkCount);
         }
+    }
+
+    /**
+     * 将一段文本（整篇或一页）切成父块，再切成带 overlap 的子块并落库。
+     */
+    private void processDocumentText(String documentInstanceId, String fileMd5, String text,
+                                     String userId, String orgTag, boolean isPublic,
+                                     Integer pageNumber) {
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        List<String> parents = splitIntoParents(text, parentChunkSize);
+        int chunkCounter = 0;
+        for (int parentIndex = 0; parentIndex < parents.size(); parentIndex++) {
+            String parentText = parents.get(parentIndex);
+            DocumentParentChunk parent = new DocumentParentChunk();
+            parent.setDocumentInstanceId(documentInstanceId);
+            parent.setParentIndex(parentIndex + 1);
+            parent.setText(parentText);
+            parent.setPageStart(pageNumber);
+            parent.setPageEnd(pageNumber);
+            parent.setSectionPath(deriveSectionPath(parentText));
+            parent.setContentHash(sha256Hex(parentText));
+            parent = documentParentChunkRepository.save(parent);
+
+            List<ChildSlice> children = splitIntoChildrenWithOverlap(parentText, chunkSize, childOverlapChars);
+            for (ChildSlice child : children) {
+                chunkCounter++;
+                DocumentVector vector = new DocumentVector();
+                vector.setFileMd5(fileMd5);
+                vector.setDocumentInstanceId(documentInstanceId);
+                vector.setParentId(parent.getId());
+                vector.setChunkId(chunkCounter);
+                vector.setTextContent(child.text());
+                vector.setCharStart(child.start());
+                vector.setCharEnd(child.end());
+                vector.setContentHash(sha256Hex(child.text()));
+                vector.setSectionPath(parent.getSectionPath());
+                vector.setPageNumber(pageNumber);
+                vector.setAnchorText(buildAnchorText(child.text()));
+                vector.setUserId(userId);
+                vector.setOrgTag(orgTag);
+                vector.setPublic(isPublic);
+                documentVectorRepository.save(vector);
+            }
+            logger.debug("父块 #{} 保存完成，子块数: {}", parentIndex + 1, children.size());
+        }
+    }
+
+    private List<String> collectChildren(String text) {
+        List<String> children = new ArrayList<>();
+        for (String parent : splitIntoParents(text, parentChunkSize)) {
+            splitIntoChildrenWithOverlap(parent, chunkSize, childOverlapChars)
+                    .forEach(slice -> children.add(slice.text()));
+        }
+        return children;
+    }
+
+    /**
+     * 按段落/句子边界把文本切成父块。
+     */
+    private List<String> splitIntoParents(String text, int parentSize) {
+        List<String> chunks = new ArrayList<>();
+        String[] paragraphs = text.split("\n\n+");
+        StringBuilder current = new StringBuilder();
+        for (String paragraph : paragraphs) {
+            if (paragraph.length() > parentSize) {
+                if (current.length() > 0) {
+                    chunks.add(current.toString().trim());
+                    current = new StringBuilder();
+                }
+                chunks.addAll(splitLongParagraph(paragraph, parentSize));
+            } else if (current.length() + paragraph.length() > parentSize) {
+                if (current.length() > 0) {
+                    chunks.add(current.toString().trim());
+                }
+                current = new StringBuilder(paragraph);
+            } else {
+                if (current.length() > 0) {
+                    current.append("\n\n");
+                }
+                current.append(paragraph);
+            }
+        }
+        if (current.length() > 0) {
+            chunks.add(current.toString().trim());
+        }
+        return chunks;
+    }
+
+    private List<String> splitLongParagraph(String paragraph, int parentSize) {
+        List<String> chunks = new ArrayList<>();
+        List<Segment> sentences = splitSegments(paragraph);
+        StringBuilder current = new StringBuilder();
+        for (Segment sentence : sentences) {
+            if (sentence.length() > parentSize) {
+                if (current.length() > 0) {
+                    chunks.add(current.toString().trim());
+                    current = new StringBuilder();
+                }
+                chunks.addAll(splitByCharacters(sentence.text(), parentSize));
+            } else if (current.length() + sentence.length() > parentSize) {
+                if (current.length() > 0) {
+                    chunks.add(current.toString().trim());
+                }
+                current = new StringBuilder(sentence.text());
+            } else {
+                current.append(sentence.text());
+            }
+        }
+        if (current.length() > 0) {
+            chunks.add(current.toString().trim());
+        }
+        return chunks;
+    }
+
+    /**
+     * 在父块内按句子边界切子块，并保留 overlap。
+     */
+    private List<ChildSlice> splitIntoChildrenWithOverlap(String parentText, int childSize, int overlapChars) {
+        List<ChildSlice> slices = new ArrayList<>();
+        if (parentText == null || parentText.isBlank()) {
+            return slices;
+        }
+        int normalizedOverlap = Math.max(0, Math.min(Math.max(overlapChars, 0), Math.max(1, childSize / 2)));
+        List<Segment> segments = splitSegments(parentText);
+        int idx = 0;
+        while (idx < segments.size()) {
+            int end = idx;
+            int len = 0;
+            while (end < segments.size()) {
+                len += segments.get(end).length();
+                end++;
+                if (len >= childSize) {
+                    break;
+                }
+            }
+            if (end == idx) {
+                end = idx + 1;
+            }
+            if (end == idx + 1 && segments.get(idx).length() > childSize) {
+                slices.addAll(hardSplitSegment(parentText, segments.get(idx), childSize, normalizedOverlap));
+                idx = end;
+                continue;
+            }
+
+            int charStart = segments.get(idx).start();
+            int charEnd = segments.get(end - 1).end();
+            slices.add(new ChildSlice(parentText.substring(charStart, charEnd), charStart, charEnd));
+            if (end >= segments.size()) {
+                break;
+            }
+
+            int targetStart = Math.max(charStart + 1, charEnd - normalizedOverlap);
+            int nextIdx = end;
+            for (int j = idx + 1; j < end; j++) {
+                if (segments.get(j).start() >= targetStart) {
+                    nextIdx = j;
+                    break;
+                }
+            }
+            idx = Math.max(nextIdx, idx + 1);
+        }
+        return slices;
+    }
+
+    private List<ChildSlice> hardSplitSegment(String parentText, Segment segment, int childSize, int overlapChars) {
+        List<ChildSlice> slices = new ArrayList<>();
+        int start = segment.start();
+        while (start < segment.end()) {
+            int end = Math.min(start + childSize, segment.end());
+            slices.add(new ChildSlice(parentText.substring(start, end), start, end));
+            if (end >= segment.end()) {
+                break;
+            }
+            start = Math.max(start + 1, end - overlapChars);
+        }
+        return slices;
+    }
+
+    private List<Segment> splitSegments(String text) {
+        List<Segment> segments = new ArrayList<>();
+        int start = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '。' || c == '！' || c == '？' || c == '；' || c == '!' || c == '?' || c == ';') {
+                segments.add(new Segment(text.substring(start, i + 1), start, i + 1));
+                start = i + 1;
+            }
+        }
+        if (start < text.length()) {
+            segments.add(new Segment(text.substring(start), start, text.length()));
+        }
+        return segments;
+    }
+
+    private List<String> splitByCharacters(String text, int size) {
+        List<String> chunks = new ArrayList<>();
+        for (int i = 0; i < text.length(); i += size) {
+            chunks.add(text.substring(i, Math.min(text.length(), i + size)));
+        }
+        return chunks;
     }
 
     private List<String> extractCleanPdfPageTexts(PDDocument document) throws IOException {
         PDFTextStripper stripper = new PDFTextStripper();
         List<List<String>> rawPageLines = new ArrayList<>();
-
         for (int pageNumber = 1; pageNumber <= document.getNumberOfPages(); pageNumber++) {
             stripper.setStartPage(pageNumber);
             stripper.setEndPage(pageNumber);
-            String pageText = stripper.getText(document);
-            rawPageLines.add(splitPdfLines(pageText));
+            rawPageLines.add(splitPdfLines(stripper.getText(document)));
         }
-
         Map<String, Integer> topLineCounts = collectBoundaryLineCounts(rawPageLines, true);
         Map<String, Integer> bottomLineCounts = collectBoundaryLineCounts(rawPageLines, false);
         int repeatedThreshold = Math.max(2, Math.min(3, document.getNumberOfPages()));
-
         List<String> cleanedPages = new ArrayList<>(rawPageLines.size());
-        for (int pageIndex = 0; pageIndex < rawPageLines.size(); pageIndex++) {
+        for (List<String> pageLines : rawPageLines) {
             List<String> cleanedLines = removePdfBoilerplateLines(
-                    rawPageLines.get(pageIndex),
-                    topLineCounts,
-                    bottomLineCounts,
-                    repeatedThreshold
-            );
-            String cleanedText = String.join("\n", cleanedLines).trim();
-            cleanedPages.add(cleanedText);
+                    pageLines, topLineCounts, bottomLineCounts, repeatedThreshold);
+            cleanedPages.add(String.join("\n", cleanedLines).trim());
         }
-
         return cleanedPages;
     }
 
@@ -346,7 +417,6 @@ public class ParseService {
         if (pageText == null || pageText.isBlank()) {
             return new ArrayList<>();
         }
-
         String[] lines = pageText.split("\\R");
         List<String> result = new ArrayList<>(lines.length);
         for (String line : lines) {
@@ -357,21 +427,17 @@ public class ParseService {
 
     private Map<String, Integer> collectBoundaryLineCounts(List<List<String>> pageLines, boolean topBoundary) {
         Map<String, Integer> counts = new HashMap<>();
-
         for (List<String> lines : pageLines) {
             List<String> boundaryLines = topBoundary
                     ? firstMeaningfulLines(lines, PDF_BOUNDARY_SCAN_LINES)
                     : lastMeaningfulLines(lines, PDF_BOUNDARY_SCAN_LINES);
-
             for (String line : boundaryLines) {
                 String key = normalizePdfBoundaryLine(line);
-                if (key == null) {
-                    continue;
+                if (key != null) {
+                    counts.merge(key, 1, Integer::sum);
                 }
-                counts.merge(key, 1, Integer::sum);
             }
         }
-
         return counts;
     }
 
@@ -404,12 +470,8 @@ public class ParseService {
         return result;
     }
 
-    private List<String> removePdfBoilerplateLines(
-            List<String> lines,
-            Map<String, Integer> topLineCounts,
-            Map<String, Integer> bottomLineCounts,
-            int repeatedThreshold) {
-
+    private List<String> removePdfBoilerplateLines(List<String> lines, Map<String, Integer> topLineCounts,
+                                                   Map<String, Integer> bottomLineCounts, int repeatedThreshold) {
         int start = 0;
         int remainingTopChecks = PDF_BOUNDARY_SCAN_LINES;
         while (start < lines.size() && remainingTopChecks > 0) {
@@ -418,13 +480,10 @@ public class ParseService {
                 start++;
                 continue;
             }
-
             String key = normalizePdfBoundaryLine(line);
             if (key == null || topLineCounts.getOrDefault(key, 0) < repeatedThreshold) {
                 break;
             }
-
-            logger.debug("过滤 PDF 页眉文本: {}", line);
             start++;
             remainingTopChecks--;
         }
@@ -437,13 +496,10 @@ public class ParseService {
                 end--;
                 continue;
             }
-
             String key = normalizePdfBoundaryLine(line);
             if (key == null || bottomLineCounts.getOrDefault(key, 0) < repeatedThreshold) {
                 break;
             }
-
-            logger.debug("过滤 PDF 页脚文本: {}", line);
             end--;
             remainingBottomChecks--;
         }
@@ -459,18 +515,15 @@ public class ParseService {
         if (line == null) {
             return null;
         }
-
         String normalized = Normalizer.normalize(line, Normalizer.Form.NFKC)
                 .replace('\u00A0', ' ')
                 .replaceAll("\\s+", " ")
                 .replaceAll("\\d+", "#")
                 .trim()
                 .toLowerCase(Locale.ROOT);
-
         if (normalized.length() < PDF_BOILERPLATE_MIN_LENGTH || normalized.length() > PDF_BOILERPLATE_MAX_LENGTH) {
             return null;
         }
-
         return normalized;
     }
 
@@ -485,7 +538,6 @@ public class ParseService {
         if (chunk == null || chunk.isBlank()) {
             return null;
         }
-
         String normalized = chunk.replaceAll("\\s+", " ").trim();
         int maxLength = 120;
         if (normalized.length() <= maxLength) {
@@ -494,155 +546,46 @@ public class ParseService {
         return normalized.substring(0, maxLength) + "…";
     }
 
-    /**
-     * 智能文本分割，保持语义完整性
-     */
-    private List<String> splitTextIntoChunksWithSemantics(String text, int chunkSize) {
-        List<String> chunks = new ArrayList<>();
-
-        // 按段落分割
-        String[] paragraphs = text.split("\n\n+");
-
-        StringBuilder currentChunk = new StringBuilder();
-
-        for (String paragraph : paragraphs) {
-            // 如果单个段落超过chunk大小，需要进一步分割
-            if (paragraph.length() > chunkSize) {
-                // 先保存当前chunk
-                if (currentChunk.length() > 0) {
-                    chunks.add(currentChunk.toString().trim());
-                    currentChunk = new StringBuilder();
+    private String deriveSectionPath(String text) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        List<String> headings = new ArrayList<>();
+        for (String line : text.split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("#")) {
+                String heading = trimmed.replaceFirst("^#{1,6}\\s*", "").trim();
+                if (!heading.isBlank()) {
+                    headings.add(heading);
                 }
-
-                // 按句子分割长段落
-                List<String> sentenceChunks = splitLongParagraph(paragraph, chunkSize);
-                chunks.addAll(sentenceChunks);
-            }
-            // 如果添加这个段落会超过chunk大小
-            else if (currentChunk.length() + paragraph.length() > chunkSize) {
-                // 保存当前chunk
-                if (currentChunk.length() > 0) {
-                    chunks.add(currentChunk.toString().trim());
-                }
-                // 开始新chunk
-                currentChunk = new StringBuilder(paragraph);
-            }
-            // 可以添加到当前chunk
-            else {
-                if (currentChunk.length() > 0) {
-                    currentChunk.append("\n\n");
-                }
-                currentChunk.append(paragraph);
             }
         }
-
-        // 添加最后一个chunk
-        if (currentChunk.length() > 0) {
-            chunks.add(currentChunk.toString().trim());
-        }
-
-        return chunks;
+        return headings.isEmpty() ? null : String.join(" > ", headings);
     }
 
-    /**
-     * 分割长段落，按句子边界
-     */
-    private List<String> splitLongParagraph(String paragraph, int chunkSize) {
-        List<String> chunks = new ArrayList<>();
-
-        // 按句子分割
-        String[] sentences = paragraph.split("(?<=[。！？；])|(?<=[.!?;])\\s+");
-
-        StringBuilder currentChunk = new StringBuilder();
-
-        for (String sentence : sentences) {
-            if (currentChunk.length() + sentence.length() > chunkSize) {
-                if (currentChunk.length() > 0) {
-                    chunks.add(currentChunk.toString().trim());
-                    currentChunk = new StringBuilder();
-                }
-
-                // 如果单个句子太长，按词分割
-                if (sentence.length() > chunkSize) {
-                    chunks.addAll(splitLongSentence(sentence, chunkSize));
-                } else {
-                    currentChunk.append(sentence);
-                }
-            } else {
-                currentChunk.append(sentence);
-            }
-        }
-
-        if (currentChunk.length() > 0) {
-            chunks.add(currentChunk.toString().trim());
-        }
-
-        return chunks;
-    }
-
-    /**
-     * 使用HanLP智能分割超长句子，中文按语义切割
-     */
-    private List<String> splitLongSentence(String sentence, int chunkSize) {
-        List<String> chunks = new ArrayList<>();
-        
+    private String sha256Hex(String text) {
         try {
-            // 使用HanLP StandardTokenizer进行分词
-            List<Term> termList = StandardTokenizer.segment(sentence);
-            
-            StringBuilder currentChunk = new StringBuilder();
-            for (Term term : termList) {
-                String word = term.word;
-                
-                // 如果添加这个词会超过chunk大小限制，且当前chunk不为空
-                if (currentChunk.length() + word.length() > chunkSize && !currentChunk.isEmpty()) {
-                    chunks.add(currentChunk.toString());
-                    currentChunk = new StringBuilder();
-                }
-                
-                currentChunk.append(word);
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                sb.append(String.format("%02x", b));
             }
-            
-            if (!currentChunk.isEmpty()) {
-                chunks.add(currentChunk.toString());
-            }
-            
-            logger.debug("HanLP智能分词成功，原文长度: {}, 分词数: {}, 分块数: {}", 
-                    sentence.length(), termList.size(), chunks.size());
-                    
-        } catch (Exception e) {
-            logger.warn("HanLP分词异常: {}, 使用字符分割作为备用方案", e.getMessage());
-            chunks = splitByCharacters(sentence, chunkSize);
-         }
-        
-        return chunks;
-    }
-    
-    /**
-     * 备用方案：按字符分割
-     */
-    private List<String> splitByCharacters(String sentence, int chunkSize) {
-        List<String> chunks = new ArrayList<>();
-        StringBuilder currentChunk = new StringBuilder();
-
-        for (int i = 0; i < sentence.length(); i++) {
-            char c = sentence.charAt(i);
-
-            if (currentChunk.length() + 1 > chunkSize && !currentChunk.isEmpty()) {
-                chunks.add(currentChunk.toString());
-                currentChunk = new StringBuilder();
-            }
-
-            currentChunk.append(c);
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用", e);
         }
-
-        if (!currentChunk.isEmpty()) {
-            chunks.add(currentChunk.toString());
-        }
-
-        return chunks;
     }
 
     public record EmbeddingEstimate(long estimatedTokens, int estimatedChunkCount) {
+    }
+
+    private record ChildSlice(String text, int start, int end) {
+    }
+
+    private record Segment(String text, int start, int end) {
+        int length() {
+            return end - start;
+        }
     }
 }

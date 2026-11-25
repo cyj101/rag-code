@@ -143,20 +143,7 @@ public class HybridSearchService {
                         logger.debug("搜索结果 - 文件: {}, 块: {}, 分数: {}, 内容: {}", 
                             hit.source().getFileMd5(), hit.source().getChunkId(), hit.score(), 
                             hit.source().getTextContent().substring(0, Math.min(50, hit.source().getTextContent().length())));
-                        return new SearchResult(
-                                hit.source().getFileMd5(),
-                                hit.source().getChunkId(),
-                                hit.source().getTextContent(),
-                                hit.score(),
-                                hit.source().getUserId(),
-                                hit.source().getOrgTag(),
-                                hit.source().isPublic(),
-                                null,
-                                hit.source().getPageNumber(),
-                                hit.source().getAnchorText(),
-                                "HYBRID",
-                                hit.source().getTextContent()
-                        );
+                        return toSearchResult(hit.source(), hit.score(), "HYBRID");
                     })
                     .toList();
 
@@ -212,20 +199,7 @@ public class HybridSearchService {
                         logger.debug("纯文本搜索结果 - 文件: {}, 块: {}, 分数: {}, 内容: {}", 
                             hit.source().getFileMd5(), hit.source().getChunkId(), hit.score(), 
                             hit.source().getTextContent().substring(0, Math.min(50, hit.source().getTextContent().length())));
-                        return new SearchResult(
-                                hit.source().getFileMd5(),
-                                hit.source().getChunkId(),
-                                hit.source().getTextContent(),
-                                hit.score(),
-                                hit.source().getUserId(),
-                                hit.source().getOrgTag(),
-                                hit.source().isPublic(),
-                                null,
-                                hit.source().getPageNumber(),
-                                hit.source().getAnchorText(),
-                                "TEXT_ONLY",
-                                hit.source().getTextContent()
-                        );
+                        return toSearchResult(hit.source(), hit.score(), "TEXT_ONLY");
                     })
                     .toList();
 
@@ -292,20 +266,7 @@ public class HybridSearchService {
             List<SearchResult> results = response.hits().hits().stream()
                     .map(hit -> {
                         assert hit.source() != null;
-                        return new SearchResult(
-                                hit.source().getFileMd5(),
-                                hit.source().getChunkId(),
-                                hit.source().getTextContent(),
-                                hit.score(),
-                                hit.source().getUserId(),
-                                hit.source().getOrgTag(),
-                                hit.source().isPublic(),
-                                null,
-                                hit.source().getPageNumber(),
-                                hit.source().getAnchorText(),
-                                "HYBRID",
-                                hit.source().getTextContent()
-                        );
+                        return toSearchResult(hit.source(), hit.score(), "HYBRID");
                     })
                     .toList();
             attachFileNames(results);
@@ -347,24 +308,33 @@ public class HybridSearchService {
         List<SearchResult> results = response.hits().hits().stream()
                 .map(hit -> {
                     assert hit.source() != null;
-                    return new SearchResult(
-                            hit.source().getFileMd5(),
-                            hit.source().getChunkId(),
-                            hit.source().getTextContent(),
-                            hit.score(),
-                            hit.source().getUserId(),
-                            hit.source().getOrgTag(),
-                            hit.source().isPublic(),
-                            null,
-                            hit.source().getPageNumber(),
-                            hit.source().getAnchorText(),
-                            "TEXT_ONLY",
-                            hit.source().getTextContent()
-                    );
+                    return toSearchResult(hit.source(), hit.score(), "TEXT_ONLY");
                 })
                 .toList();
         attachFileNames(results);
         return results;
+    }
+
+    private SearchResult toSearchResult(EsDocument source, Double score, String retrievalMode) {
+        return new SearchResult(
+                source.getFileMd5(),
+                source.getDocumentInstanceId(),
+                source.getParentId(),
+                source.getChunkId(),
+                source.getTextContent(),
+                score,
+                source.getUserId(),
+                source.getOrgTag(),
+                source.isPublic(),
+                null,
+                source.getPageNumber(),
+                source.getCharStart(),
+                source.getCharEnd(),
+                source.getSectionPath(),
+                source.getAnchorText(),
+                retrievalMode,
+                source.getTextContent()
+        );
     }
 
     /**

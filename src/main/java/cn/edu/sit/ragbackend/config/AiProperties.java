@@ -25,6 +25,10 @@ public class AiProperties {
         private String refEnd;
         /** 无检索结果时的占位文案 */
         private String noResultText;
+        /** 单条上下文条目的最大字符数（父块扩展后的截断上限） */
+        private Integer maxContextItemChars = 2000;
+        /** 全部上下文条目的最大字符数预算 */
+        private Integer maxContextTotalChars = 8000;
     }
 
     @Data
