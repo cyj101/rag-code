@@ -125,16 +125,17 @@ python eval/rag-baseline/scripts/run_baseline.py `
 - 每题检索模式和空结果；
 - 正确证据、误导证据的第一个排名；
 - `goldRankDistribution`：rank1、rank2-3、rank4-5、rank6-10、miss；
-- `retrievalModeCounts`：`HYBRID`、`TEXT_ONLY` 或 `EMPTY` 的题数；
+- `retrievalModeCounts`：`HYBRID`、`HYBRID_RRF`、降级模式或 `EMPTY` 的题数；
 - 饱和、空检索、无答案题仍返回候选等质量警告。
 
 要求所有请求必须使用混合检索时，增加：
 
 ```powershell
---expected-mode HYBRID
+--expected-mode HYBRID_RRF
 ```
 
-出现 `TEXT_ONLY` 或空结果会直接失败，防止 Embedding 限流或降级污染实验结论。
+出现 `TEXT_ONLY`、`KNN_ONLY_RRF`、`BM25_ONLY_RRF` 或空结果会直接失败，
+防止 Embedding 限流或通道失败污染实验结论。
 
 自动指标含义：
 
@@ -221,7 +222,7 @@ python eval/rag-baseline/scripts/compare_runs.py `
 | baseline-hard-v2 | 18 文档 hard set，当前检索链，34/34 HYBRID | 1.000 | 1.000 | 0.883 | 待评级 | 待评级 | 997.7 ms |
 | parent-overlap | 父块存储 + 子块 overlap |  |  |  |  |  |  |
 | query-expansion | 历史感知改写 + 关键词扩展 |  |  |  |  |  |  |
-| rrf | 多查询、多通道 RRF |  |  |  |  |  |  |
-| rerank | RRF + cross-encoder |  |  |  |  |  |  |
+| rrf | KNN/BM25 独立通道，k=60，每通道 Top3 融合 | 1.000 | 1.000 | 0.863 | 100.0% | 100.0% | 580.8 ms |
+| rerank | RRF Top5 + `qwen3.7-text-rerank` | 1.000 | 1.000 | 0.948 | 97.1% | 100.0% | 1045.6 ms |
 
 每次迭代只改变一个主要变量，并使用同一批文档、问题、用户、组织、Embedding 模型和 `topK`。修改切块后必须全量重嵌入并重建索引，否则新问题集不能与旧索引比较。

@@ -1,0 +1,101 @@
+{
+  "date": "2026-11-25",
+  "configuration": {
+    "model": "qwen3.7-text-rerank",
+    "candidateCount": 5,
+    "candidateFusionDepth": 3,
+    "timeoutMs": 1500,
+    "document": "sectionPath + childText"
+  },
+  "runs": {
+    "rrfBaseline": "stage3-rrf-gate-20261125",
+    "rerankFormal": "stage4-rerank-final-20261125",
+    "hardGeneration": "eval-2026-11-25T172045-431102700-a3e93f6f",
+    "multiTurn": "eval-2026-11-25T172231-429676500-89662f52"
+  },
+  "hardRetrieval": {
+    "rrf": {
+      "hitAt5": 1.0,
+      "evidenceRecallAt5": 1.0,
+      "goldTop1At5": 0.8666666666666667,
+      "mrrAt5": 0.9194444444444444,
+      "ndcgAt5": 0.8631549903942071,
+      "negativeHitAt5": 0.3333333333333333,
+      "negativeTop1At5": 0.1,
+      "p50Ms": 447.8,
+      "p95Ms": 580.8
+    },
+    "rerank": {
+      "hitAt5": 1.0,
+      "evidenceRecallAt5": 1.0,
+      "goldTop1At5": 1.0,
+      "mrrAt5": 1.0,
+      "ndcgAt5": 0.9484196257020611,
+      "negativeHitAt5": 0.3333333333333333,
+      "negativeTop1At5": 0.03333333333333333,
+      "p50Ms": 651.0,
+      "p95Ms": 1045.6,
+      "modeCounts": {
+        "HYBRID_RRF": 34
+      }
+    }
+  },
+  "hardGeneration": {
+    "correctCases": 34,
+    "totalCases": 34,
+    "accuracy": 1.0,
+    "meanJudgeScore": 5.0,
+    "noAnswerCorrect": 4,
+    "noAnswerCases": 4,
+    "citationPrecision": 0.9705882352941176,
+    "citationCoverage": 0.8676470588235294,
+    "retrievalP50Ms": 508,
+    "retrievalP95Ms": 709,
+    "generationP50Ms": 1199,
+    "generationP95Ms": 2109,
+    "generationPromptTokens": 45611,
+    "generationCompletionTokens": 3948,
+    "judgePromptTokens": 56933,
+    "judgeCompletionTokens": 1439,
+    "rerankCases": 34,
+    "rerankFallbacks": 0,
+    "meanRerankLatencyMs": 158.6
+  },
+  "multiTurn": {
+    "hitAt5": 1.0,
+    "evidenceRecallAt5": 1.0,
+    "goldTop1At5": 1.0,
+    "mrrAt5": 1.0,
+    "ndcgAt5": 1.0,
+    "accuracy": 1.0,
+    "citationPrecision": 1.0,
+    "citationCoverage": 1.0,
+    "retrievalP50Ms": 648,
+    "retrievalP95Ms": 2028,
+    "generationP50Ms": 1278,
+    "generationP95Ms": 1685,
+    "rerankCases": 10,
+    "rerankFallbacks": 0,
+    "meanRerankLatencyMs": 158.9
+  },
+  "candidateCountExperiment": {
+    "top20": {
+      "goldTop1At5": 1.0,
+      "ndcgAt5": 0.9484196257020611,
+      "negativeHitAt5": 0.5,
+      "p95Ms": 1117.4
+    },
+    "top5": {
+      "goldTop1At5": 1.0,
+      "ndcgAt5": 0.9484196257020611,
+      "negativeHitAt5": 0.3333333333333333,
+      "p95Ms": 1045.6
+    }
+  },
+  "verdict": {
+    "qualityGate": "PASS",
+    "p95Policy": "REPORT_ONLY_BY_USER_REQUEST",
+    "rerankEnabled": true,
+    "apiDocsCommitted": false
+  }
+}

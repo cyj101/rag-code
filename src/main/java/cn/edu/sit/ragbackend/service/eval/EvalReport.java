@@ -50,7 +50,8 @@ public record EvalReport(
             Map<String, Long> retrievalModes,
             Map<String, CategorySummary> byCategory,
             QuerySummary querySummary,
-            RrfSummary rrfSummary
+            RrfSummary rrfSummary,
+            RerankSummary rerankSummary
     ) {
     }
 
@@ -70,6 +71,14 @@ public record EvalReport(
             long thresholdDiscardedCount,
             long failedChannelCount,
             long ignoredBelowFusionDepthCount
+    ) {
+    }
+
+    public record RerankSummary(
+            int rerankCases,
+            int fallbackCases,
+            double meanCandidateCount,
+            double meanLatencyMs
     ) {
     }
 

@@ -458,7 +458,7 @@ def main() -> int:
     parser.add_argument("--note", action="append", default=[])
     parser.add_argument(
         "--expected-mode",
-        choices=["ANY", "HYBRID", "TEXT_ONLY", "EMPTY"],
+        choices=["ANY", "HYBRID", "HYBRID_RRF", "TEXT_ONLY", "EMPTY"],
         default="ANY",
         help="Fail the run when any case uses a different retrieval mode.",
     )

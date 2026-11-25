@@ -90,6 +90,7 @@ class RagEvalCaseRunnerTest {
                         )
                 ),
                 new RrfFusionService.RrfStats(1, 0, 1, 60, 3, 0, 0, java.util.Map.of("ORIGINAL_KNN", 1)),
+                null,
                 null
         ));
         when(contextAssembler.assemble(anyList())).thenReturn(new RagContextAssembler.Assembly(

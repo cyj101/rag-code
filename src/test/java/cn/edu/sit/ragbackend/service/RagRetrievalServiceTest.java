@@ -1,6 +1,7 @@
 package cn.edu.sit.ragbackend.service;
 
 import cn.edu.sit.ragbackend.config.RrfProperties;
+import cn.edu.sit.ragbackend.config.RerankProperties;
 import cn.edu.sit.ragbackend.entity.SearchResult;
 import cn.edu.sit.ragbackend.repository.FileUploadRepository;
 import co.elastic.clients.elasticsearch._types.query_dsl.Query;
@@ -37,16 +38,21 @@ class RagRetrievalServiceTest {
     private SearchAccessResolver accessResolver;
     @Mock
     private FileUploadRepository fileUploadRepository;
+    @Mock
+    private RerankService rerankService;
 
     private RagRetrievalService service;
+    private RerankProperties rerankProperties;
 
     @BeforeEach
     void setUp() {
         RrfProperties properties = new RrfProperties();
         properties.setChannelCandidateK(40);
+        rerankProperties = new RerankProperties();
         service = new RagRetrievalService(
                 queryPlanner, channelSearchService, fusionService,
-                accessResolver, fileUploadRepository, properties
+                accessResolver, fileUploadRepository, properties,
+                rerankService, rerankProperties
         );
     }
 
@@ -125,6 +131,46 @@ class RagRetrievalServiceTest {
         assertTrue(outcome.results().isEmpty());
         assertEquals("PERMISSION_RESOLUTION_FAILED", outcome.error());
         verify(channelSearchService, never()).search(anyList(), any(), any(), anyInt());
+    }
+
+    @Test
+    void enabledRerankUsesRewriteQueryAndWiderRrfCandidatePool() {
+        rerankProperties.setEnabled(true);
+        rerankProperties.setCandidateCount(20);
+        rerankProperties.setCandidateFusionDepth(20);
+        List<Map<String, String>> history = List.of(
+                Map.of("role", "user", "content", "上一轮问题")
+        );
+        RagQueryPlanner.QueryPlan plan = plan(
+                variant(RagQueryPlanner.ORIGINAL, "它呢？", 1),
+                variant(RagQueryPlanner.REWRITE, "完整问题", 2)
+        );
+        SearchAccessResolver.SearchAccess access = access();
+        List<ElasticsearchChannelSearchService.ChannelResult> channels = List.of(
+                channel("ORIGINAL_KNN", ElasticsearchChannelSearchService.KNN, result(1))
+        );
+        RrfFusionService.RrfOutcome pooled = new RrfFusionService.RrfOutcome(
+                List.of(result(1)),
+                new RrfFusionService.RrfStats(1, 0, 1, 60, 20, 0, 0, Map.of())
+        );
+        RerankService.RerankTrace trace = new RerankService.RerankTrace(
+                true, "qwen3.7-text-rerank", 1, 1, 20L, false, null,
+                List.of(new RerankService.RerankItem(1, 1, 1, "parent-1", 0.9))
+        );
+        when(queryPlanner.plan("它呢？", history, "system-eval")).thenReturn(plan);
+        when(accessResolver.resolve("7")).thenReturn(access);
+        when(channelSearchService.search(anyList(), eq(access), eq("system-eval"), eq(40)))
+                .thenReturn(channels);
+        when(fusionService.fuse(channels, 20, 20)).thenReturn(pooled);
+        when(rerankService.rerank("完整问题", pooled.results(), 1))
+                .thenReturn(new RerankService.RerankOutcome(pooled.results(), trace));
+
+        RagRetrievalService.RetrievalOutcome outcome =
+                service.retrieve("它呢？", history, "7", "system-eval", 1);
+
+        assertEquals(trace, outcome.rerankTrace());
+        verify(fusionService).fuse(channels, 20, 20);
+        verify(rerankService).rerank("完整问题", pooled.results(), 1);
     }
 
     private SearchAccessResolver.SearchAccess access() {

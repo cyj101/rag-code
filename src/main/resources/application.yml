@@ -152,6 +152,16 @@ ai:
     max-query-chars: ${AI_QUERY_REWRITE_MAX_QUERY_CHARS:240}
     max-output-tokens: ${AI_QUERY_REWRITE_MAX_OUTPUT_TOKENS:240}
     max-keyword-terms: ${AI_QUERY_REWRITE_MAX_KEYWORD_TERMS:8}
+  rerank:
+    # 阿里云 DashScope text-rerank；默认关闭，凭据留空时复用当前 Embedding provider
+    enabled: ${AI_RERANK_ENABLED:false}
+    api-url: ${RERANK_API_URL:https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank}
+    api-key: ${RERANK_API_KEY:}
+    model: ${RERANK_API_MODEL:qwen3.7-text-rerank}
+    candidate-count: ${RERANK_CANDIDATE_COUNT:5}
+    candidate-fusion-depth: ${RERANK_CANDIDATE_FUSION_DEPTH:3}
+    timeout-ms: ${RERANK_TIMEOUT_MS:1500}
+    max-document-chars: ${RERANK_MAX_DOCUMENT_CHARS:1600}
 
 eval:
   # 离线 RAG 评测：检索 + 生成 + LLM 评委 + 自动归因
@@ -161,6 +171,7 @@ eval:
   human-review-sample-rate: ${EVAL_HUMAN_REVIEW_SAMPLE_RATE:0.1}
   # 防止 Embedding 限流后静默降级为 TEXT_ONLY，污染评测结论
   require-hybrid-search: ${EVAL_REQUIRE_HYBRID_SEARCH:true}
+  require-rerank: ${EVAL_REQUIRE_RERANK:true}
 
 file:
   parsing:

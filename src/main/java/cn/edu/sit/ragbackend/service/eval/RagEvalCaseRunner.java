@@ -5,6 +5,7 @@ import cn.edu.sit.ragbackend.service.LlmProviderRouter;
 import cn.edu.sit.ragbackend.service.RagContextAssembler;
 import cn.edu.sit.ragbackend.service.RagQueryPlanner;
 import cn.edu.sit.ragbackend.service.RagRetrievalService;
+import cn.edu.sit.ragbackend.service.RerankService;
 import cn.edu.sit.ragbackend.service.ElasticsearchChannelSearchService;
 import cn.edu.sit.ragbackend.service.RrfFusionService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -54,6 +55,9 @@ public class RagEvalCaseRunner {
     @Value("${eval.require-hybrid-search:true}")
     private boolean requireHybridSearch;
 
+    @Value("${eval.require-rerank:true}")
+    private boolean requireRerank;
+
     public RagEvalCaseRunner(RagRetrievalService retrievalService,
                              LlmProviderRouter llmProviderRouter,
                              RagContextAssembler contextAssembler,
@@ -70,6 +74,7 @@ public class RagEvalCaseRunner {
         RagQueryPlanner.QueryPlan queryPlan;
         List<ElasticsearchChannelSearchService.ChannelResult> retrievalChannels;
         RrfFusionService.RrfStats rrfStats;
+        RerankService.RerankTrace rerankTrace;
         try {
             RagRetrievalService.RetrievalOutcome outcome = retrievalService.retrieve(
                     evalCase.question(), evalCase.history(), adminUserId, EVAL_REQUESTER_ID, topK
@@ -78,6 +83,7 @@ public class RagEvalCaseRunner {
             queryPlan = outcome.queryPlan();
             retrievalChannels = outcome.channels();
             rrfStats = outcome.rrfStats();
+            rerankTrace = outcome.rerankTrace();
             if (outcome.error() != null || results.isEmpty()) {
                 long retrievalMs = elapsedMs(retrievalStarted);
                 return new CaseOutcome(
@@ -89,7 +95,8 @@ public class RagEvalCaseRunner {
                                 true,
                                 queryPlan,
                                 retrievalChannels,
-                                rrfStats
+                                rrfStats,
+                                rerankTrace
                         ),
                         null,
                         null
@@ -110,6 +117,24 @@ public class RagEvalCaseRunner {
             );
         }
         long retrievalMs = elapsedMs(retrievalStarted);
+        if (requireRerank && rerankTrace != null
+                && rerankTrace.enabled() && rerankTrace.fallback()) {
+            return new CaseOutcome(
+                    failedResult(
+                            evalCase,
+                            "RETRIEVAL_FAILED",
+                            "rerank 发生回退: " + rerankTrace.error(),
+                            retrievalMs,
+                            true,
+                            queryPlan,
+                            retrievalChannels,
+                            rrfStats,
+                            rerankTrace
+                    ),
+                    null,
+                    null
+            );
+        }
         if (requireHybridSearch && results.stream().anyMatch(result ->
                 !"HYBRID_RRF".equalsIgnoreCase(result.getRetrievalMode()))) {
             return new CaseOutcome(
@@ -125,7 +150,8 @@ public class RagEvalCaseRunner {
                             true,
                             queryPlan,
                             retrievalChannels,
-                            rrfStats
+                            rrfStats,
+                            rerankTrace
                     ),
                     null,
                     null
@@ -168,7 +194,7 @@ public class RagEvalCaseRunner {
                             evalCase.goldSnippets(), retrievalHit,
                             goldRank > 0 ? goldRank : null,
                             negativeRank > 0 ? negativeRank : null,
-                            evidenceRecall, ndcg, retrievedItems, queryPlan, retrievalChannels, rrfStats,
+                            evidenceRecall, ndcg, retrievedItems, queryPlan, retrievalChannels, rrfStats, rerankTrace,
                             null, null, null, null, diagnosis.name(), exception.getMessage(),
                             review.required(), review.reason(),
                             retrievalMs, generationMs, 0L,
@@ -216,7 +242,7 @@ public class RagEvalCaseRunner {
                         evalCase.goldSnippets(), retrievalHit,
                         goldRank > 0 ? goldRank : null,
                         negativeRank > 0 ? negativeRank : null,
-                        evidenceRecall, ndcg, retrievedItems, queryPlan, retrievalChannels, rrfStats,
+                        evidenceRecall, ndcg, retrievedItems, queryPlan, retrievalChannels, rrfStats, rerankTrace,
                         generation.content(),
                         verdict.score(), verdict.correct(), verdict.reason(),
                         diagnosis.name(), verdict.parseFailed() ? verdict.reason() : null,
@@ -241,7 +267,10 @@ public class RagEvalCaseRunner {
             long retrievalMs,
             boolean needsHumanReview
     ) {
-        return failedResult(evalCase, diagnosis, error, retrievalMs, needsHumanReview, null, List.of(), null);
+        return failedResult(
+                evalCase, diagnosis, error, retrievalMs, needsHumanReview,
+                null, List.of(), null, null
+        );
     }
 
     private EvalCaseResult failedResult(
@@ -252,13 +281,14 @@ public class RagEvalCaseRunner {
             boolean needsHumanReview,
             RagQueryPlanner.QueryPlan queryPlan,
             List<ElasticsearchChannelSearchService.ChannelResult> retrievalChannels,
-            RrfFusionService.RrfStats rrfStats
+            RrfFusionService.RrfStats rrfStats,
+            RerankService.RerankTrace rerankTrace
     ) {
         return new EvalCaseResult(
                 evalCase.id(), evalCase.category(), evalCase.question(),
                 evalCase.referenceAnswer(), evalCase.unanswerable(),
                 evalCase.goldSnippets(), null, null, null, 0d, 0d,
-                List.of(), queryPlan, retrievalChannels, rrfStats,
+                List.of(), queryPlan, retrievalChannels, rrfStats, rerankTrace,
                 null, null, null, null, diagnosis, error,
                 needsHumanReview, needsHumanReview ? diagnosis : null,
                 retrievalMs, 0L, 0L,
@@ -286,7 +316,11 @@ public class RagEvalCaseRunner {
                     result.getMatchedQueryVariants(),
                     result.getMatchedChannels(),
                     result.getChannelRanks(),
-                    result.getRrfContributions()
+                    result.getRrfContributions(),
+                    result.getRrfRank(),
+                    result.getRerankScore(),
+                    result.getRerankRank(),
+                    result.getRerankModel()
             ));
         }
         return items;

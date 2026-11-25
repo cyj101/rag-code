@@ -291,6 +291,9 @@ public class ChatHandler {
         if (retrieval != null) {
             assistantMsgMap.put("queryPlan", retrieval.queryPlan());
             assistantMsgMap.put("retrievalChannels", retrieval.channels());
+            if (retrieval.rerankTrace() != null) {
+                assistantMsgMap.put("rerankTrace", retrieval.rerankTrace());
+            }
         }
         history.add(assistantMsgMap);
         

@@ -32,6 +32,10 @@ public class SearchResult {
     private Integer queryVariantRank; // 首次贡献该结果的查询执行顺序
     private String retrievalStrategy; // LEGACY_HYBRID / RRF
     private Double rrfScore;
+    private Integer rrfRank;
+    private Double rerankScore;
+    private Integer rerankRank;
+    private String rerankModel;
     private List<String> matchedChannels = new ArrayList<>();
     private Map<String, Integer> channelRanks = new LinkedHashMap<>();
     private Map<String, Double> rrfContributions = new LinkedHashMap<>();

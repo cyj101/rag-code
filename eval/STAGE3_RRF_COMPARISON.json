@@ -1,0 +1,89 @@
+{
+  "date": "2026-11-25",
+  "configuration": {
+    "strategy": "RRF",
+    "k": 60,
+    "channelCandidateK": 40,
+    "fusionDepth": 3,
+    "denseWeight": 1.0,
+    "bm25Weight": 1.0,
+    "topKGeneration": 5,
+    "topKRetrievalGate": 10
+  },
+  "runs": {
+    "stage2EquivalentRetrieval": "stage1-parent-overlap-20261124",
+    "formalGate": "stage3-rrf-gate-20261125",
+    "hardGenerationFirst": "eval-2026-11-25T164333-819232600-d09a0152",
+    "hardGenerationRepeat": "eval-2026-11-25T164522-056909100-bed9b58c",
+    "multiTurn": "eval-2026-11-25T164703-309274100-efcfed3a"
+  },
+  "hardRetrieval": {
+    "baseline": {
+      "hitAt5": 1.0,
+      "evidenceRecallAt5": 1.0,
+      "goldTop1At5": 0.8666666666666667,
+      "mrrAt5": 0.9111111111111111,
+      "ndcgAt5": 0.8609361509409492,
+      "negativeHitAt5": 0.4,
+      "negativeTop1At5": 0.06666666666666667,
+      "p50Ms": 511.4,
+      "p95Ms": 690.4
+    },
+    "rrf": {
+      "hitAt5": 1.0,
+      "evidenceRecallAt5": 1.0,
+      "goldTop1At5": 0.8666666666666667,
+      "mrrAt5": 0.9194444444444444,
+      "ndcgAt5": 0.8631549903942071,
+      "negativeHitAt5": 0.3333333333333333,
+      "negativeTop1At5": 0.1,
+      "p50Ms": 447.8,
+      "p95Ms": 580.8,
+      "modeCounts": {
+        "HYBRID_RRF": 34
+      }
+    }
+  },
+  "hardGenerationRepeat": {
+    "correctCases": 34,
+    "totalCases": 34,
+    "accuracy": 1.0,
+    "meanJudgeScore": 5.0,
+    "noAnswerCorrect": 4,
+    "noAnswerCases": 4,
+    "citationPrecision": 1.0,
+    "citationCoverage": 0.8676470588235294,
+    "retrievalP50Ms": 368,
+    "retrievalP95Ms": 498,
+    "generationP50Ms": 1184,
+    "generationP95Ms": 2551,
+    "generationPromptTokens": 45611,
+    "generationCompletionTokens": 4034,
+    "judgePromptTokens": 57019,
+    "judgeCompletionTokens": 1441,
+    "failedChannels": 0
+  },
+  "multiTurn": {
+    "hitAt5": 1.0,
+    "evidenceRecallAt5": 1.0,
+    "goldTop1At5": 0.8,
+    "mrrAt5": 0.9,
+    "ndcgAt5": 0.9261859507142916,
+    "accuracy": 1.0,
+    "citationPrecision": 1.0,
+    "citationCoverage": 1.0,
+    "retrievalP50Ms": 371,
+    "retrievalP95Ms": 1321,
+    "generationP50Ms": 1232,
+    "generationP95Ms": 1909,
+    "meanUnionCandidateCount": 5.3,
+    "failedChannels": 0,
+    "rewriteAttemptedCases": 5,
+    "rewriteFallbackCases": 0
+  },
+  "verdict": {
+    "gate": "PASS",
+    "rerankEligible": true,
+    "rerankStarted": false
+  }
+}

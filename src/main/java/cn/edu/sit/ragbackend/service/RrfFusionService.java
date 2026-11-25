@@ -26,8 +26,21 @@ public class RrfFusionService {
             List<ElasticsearchChannelSearchService.ChannelResult> channels,
             int limit
     ) {
+        return fuse(channels, limit, null);
+    }
+
+    public RrfOutcome fuse(
+            List<ElasticsearchChannelSearchService.ChannelResult> channels,
+            int limit,
+            Integer fusionDepthOverride
+    ) {
         int k = Math.max(value(properties.getK(), 60), 1);
-        int fusionDepth = Math.max(value(properties.getFusionDepth(), 3), 1);
+        int fusionDepth = Math.max(
+                fusionDepthOverride == null
+                        ? value(properties.getFusionDepth(), 3)
+                        : fusionDepthOverride,
+                1
+        );
         double minScore = Math.max(value(properties.getMinScore(), 0d), 0d);
         double denseWeight = value(properties.getDenseWeight(), 1d);
         double bm25Weight = value(properties.getBm25Weight(), 1d);
@@ -100,9 +113,10 @@ public class RrfFusionService {
                 successfulKnnChannels > 0,
                 successfulBm25Channels > 0
         );
-        List<SearchResult> results = retained.stream()
-                .map(candidate -> finalizeCandidate(candidate, mode))
-                .toList();
+        List<SearchResult> results = new ArrayList<>(retained.size());
+        for (int index = 0; index < retained.size(); index++) {
+            results.add(finalizeCandidate(retained.get(index), mode, index + 1));
+        }
         RrfStats stats = new RrfStats(
                 ordered.size(),
                 thresholdDiscarded,
@@ -116,10 +130,11 @@ public class RrfFusionService {
         return new RrfOutcome(results, stats);
     }
 
-    private SearchResult finalizeCandidate(CandidateAccumulator candidate, String mode) {
+    private SearchResult finalizeCandidate(CandidateAccumulator candidate, String mode, int rrfRank) {
         SearchResult result = candidate.result;
         result.setScore(candidate.score());
         result.setRrfScore(candidate.score());
+        result.setRrfRank(rrfRank);
         result.setRetrievalMode(mode);
         result.setRetrievalStrategy("RRF");
         result.setChannelRanks(new LinkedHashMap<>(candidate.channelRanks));

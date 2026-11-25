@@ -8,7 +8,10 @@ existing retrieval benchmark.
 - Retrieval uses the online `HybridSearchService` and the administrator's permissions.
 - Query embeddings and model calls use requester ID `system-eval`, so they do not
   consume the administrator's user token balance.
-- Retrieval must use `HYBRID` by default. A silent fallback to `TEXT_ONLY` fails the case.
+- Retrieval must use `HYBRID_RRF` by default. A KNN-only, BM25-only or text
+  fallback fails the case.
+- When rerank is enabled, a rerank fallback fails the case by default through
+  `eval.require-rerank=true`.
 - Generation uses the same RAG prompt and response rules as online chat, without
   conversation history.
 - A separate non-streaming LLM call judges the answer against the reference answer.

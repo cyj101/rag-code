@@ -202,6 +202,10 @@ public class RagEvalService {
         long thresholdDiscardedCount = 0L;
         long failedChannelCount = 0L;
         long ignoredBelowFusionDepthCount = 0L;
+        int rerankCases = 0;
+        int rerankFallbackCases = 0;
+        int rerankCandidateSum = 0;
+        long rerankLatencySum = 0L;
 
         for (int index = 0; index < cases.size(); index++) {
             EvalCase evalCase = cases.get(index);
@@ -272,6 +276,14 @@ public class RagEvalService {
                 failedChannelCount += result.rrfStats().failedChannelCount();
                 ignoredBelowFusionDepthCount += result.rrfStats().ignoredBelowFusionDepthCount();
             }
+            if (result.rerankTrace() != null && result.rerankTrace().enabled()) {
+                rerankCases++;
+                rerankCandidateSum += result.rerankTrace().candidateCount();
+                rerankLatencySum += result.rerankTrace().latencyMs();
+                if (result.rerankTrace().fallback()) {
+                    rerankFallbackCases++;
+                }
+            }
         }
 
         Map<String, EvalReport.CategorySummary> categories = summarizeCategories(cases, results);
@@ -289,6 +301,12 @@ public class RagEvalService {
                 thresholdDiscardedCount,
                 failedChannelCount,
                 ignoredBelowFusionDepthCount
+        );
+        EvalReport.RerankSummary rerankSummary = new EvalReport.RerankSummary(
+                rerankCases,
+                rerankFallbackCases,
+                rerankCases == 0 ? 0d : (double) rerankCandidateSum / rerankCases,
+                rerankCases == 0 ? 0d : (double) rerankLatencySum / rerankCases
         );
         return new EvalReport.Summary(
                 cases.size(),
@@ -316,7 +334,8 @@ public class RagEvalService {
                 modes,
                 categories,
                 querySummary,
-                rrfSummary
+                rrfSummary,
+                rerankSummary
         );
     }
 

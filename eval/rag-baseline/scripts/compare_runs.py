@@ -87,7 +87,10 @@ def evaluate_gates(
     failures: list[str] = []
     baseline_config = baseline.get("config") or {}
     candidate_config = candidate.get("config") or {}
-    for field in ("questionsSha256", "multiTurnSha256", "corpusSha256", "expectedMode"):
+    config_fields = ["questionsSha256", "multiTurnSha256", "corpusSha256", "expectedMode"]
+    if args.allow_mode_change:
+        config_fields.remove("expectedMode")
+    for field in config_fields:
         before = baseline_config.get(field)
         after = candidate_config.get(field)
         if before and after and before != after:
@@ -206,6 +209,11 @@ def main() -> int:
     parser.add_argument("--min-ndcg-gain", type=float, default=0.0)
     parser.add_argument("--max-negative-increase", type=float, default=0.05)
     parser.add_argument("--max-p95-increase-ratio", type=float, default=0.20)
+    parser.add_argument(
+        "--allow-mode-change",
+        action="store_true",
+        help="Allow expectedMode to change, for example HYBRID to HYBRID_RRF.",
+    )
     args = parser.parse_args()
 
     try:

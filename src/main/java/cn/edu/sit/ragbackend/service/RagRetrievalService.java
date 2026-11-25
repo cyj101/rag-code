@@ -1,6 +1,7 @@
 package cn.edu.sit.ragbackend.service;
 
 import cn.edu.sit.ragbackend.config.RrfProperties;
+import cn.edu.sit.ragbackend.config.RerankProperties;
 import cn.edu.sit.ragbackend.entity.SearchResult;
 import cn.edu.sit.ragbackend.model.FileUpload;
 import cn.edu.sit.ragbackend.repository.FileUploadRepository;
@@ -27,6 +28,8 @@ public class RagRetrievalService {
     private final SearchAccessResolver accessResolver;
     private final FileUploadRepository fileUploadRepository;
     private final RrfProperties rrfProperties;
+    private final RerankService rerankService;
+    private final RerankProperties rerankProperties;
 
     public RagRetrievalService(
             RagQueryPlanner queryPlanner,
@@ -34,7 +37,9 @@ public class RagRetrievalService {
             RrfFusionService fusionService,
             SearchAccessResolver accessResolver,
             FileUploadRepository fileUploadRepository,
-            RrfProperties rrfProperties
+            RrfProperties rrfProperties,
+            RerankService rerankService,
+            RerankProperties rerankProperties
     ) {
         this.queryPlanner = queryPlanner;
         this.channelSearchService = channelSearchService;
@@ -42,6 +47,8 @@ public class RagRetrievalService {
         this.accessResolver = accessResolver;
         this.fileUploadRepository = fileUploadRepository;
         this.rrfProperties = rrfProperties;
+        this.rerankService = rerankService;
+        this.rerankProperties = rerankProperties;
     }
 
     public RetrievalOutcome retrieve(String originalQuestion,
@@ -70,20 +77,44 @@ public class RagRetrievalService {
                 : Math.max(rrfProperties.getChannelCandidateK(), 1);
         List<ElasticsearchChannelSearchService.ChannelResult> channels =
                 channelSearchService.search(activeVariants, access, requesterId, channelCandidateK);
-        RrfFusionService.RrfOutcome fused = fusionService.fuse(channels, Math.max(topK, 0));
-        attachFileNames(fused.results());
+        RrfFusionService.RrfOutcome fused;
+        RerankService.RerankOutcome reranked = null;
+        if (Boolean.TRUE.equals(rerankProperties.getEnabled())) {
+            int candidateCount = Math.max(
+                    rerankProperties.getCandidateCount() == null ? 20 : rerankProperties.getCandidateCount(),
+                    topK
+            );
+            int candidateDepth = Math.max(
+                    rerankProperties.getCandidateFusionDepth() == null
+                            ? 20
+                            : rerankProperties.getCandidateFusionDepth(),
+                    rrfProperties.getFusionDepth() == null ? 3 : rrfProperties.getFusionDepth()
+            );
+            fused = fusionService.fuse(channels, candidateCount, candidateDepth);
+            reranked = rerankService.rerank(
+                    rerankQuery(originalQuestion, queryPlan),
+                    fused.results(),
+                    Math.max(topK, 0)
+            );
+        } else {
+            fused = fusionService.fuse(channels, Math.max(topK, 0));
+        }
+        List<SearchResult> finalResults = reranked == null ? fused.results() : reranked.results();
+        attachFileNames(finalResults);
 
-        logger.info("RRF 检索完成: variants={}, channels={}, union={}, returned={}, mode={}",
+        logger.info("RRF 检索完成: variants={}, channels={}, union={}, returned={}, mode={}, strategy={}",
                 activeVariants.stream().map(RagQueryPlanner.QueryVariant::type).toList(),
                 channels.size(),
                 fused.stats().unionCandidateCount(),
-                fused.results().size(),
-                fused.results().isEmpty() ? "EMPTY_RRF" : fused.results().get(0).getRetrievalMode());
+                finalResults.size(),
+                finalResults.isEmpty() ? "EMPTY_RRF" : finalResults.get(0).getRetrievalMode(),
+                finalResults.isEmpty() ? "NONE" : finalResults.get(0).getRetrievalStrategy());
         return new RetrievalOutcome(
-                fused.results(),
+                finalResults,
                 queryPlan,
                 channels,
                 fused.stats(),
+                reranked == null ? null : reranked.trace(),
                 null
         );
     }
@@ -94,8 +125,20 @@ public class RagRetrievalService {
                 queryPlan,
                 List.of(),
                 new RrfFusionService.RrfStats(0, 0, 0, 0, 0, 0, 0, Map.of()),
+                null,
                 error
         );
+    }
+
+    private String rerankQuery(String originalQuestion, RagQueryPlanner.QueryPlan queryPlan) {
+        if (queryPlan != null) {
+            for (RagQueryPlanner.QueryVariant variant : queryPlan.variants()) {
+                if (RagQueryPlanner.REWRITE.equals(variant.type()) && !variant.query().isBlank()) {
+                    return variant.query();
+                }
+            }
+        }
+        return originalQuestion;
     }
 
     private List<RagQueryPlanner.QueryVariant> activeVariants(
@@ -147,6 +190,7 @@ public class RagRetrievalService {
             RagQueryPlanner.QueryPlan queryPlan,
             List<ElasticsearchChannelSearchService.ChannelResult> channels,
             RrfFusionService.RrfStats rrfStats,
+            RerankService.RerankTrace rerankTrace,
             String error
     ) {
         public RetrievalOutcome {

@@ -2,6 +2,7 @@ package cn.edu.sit.ragbackend.service.eval;
 
 import cn.edu.sit.ragbackend.service.RagQueryPlanner;
 import cn.edu.sit.ragbackend.service.ElasticsearchChannelSearchService;
+import cn.edu.sit.ragbackend.service.RerankService;
 import cn.edu.sit.ragbackend.service.RrfFusionService;
 
 import java.util.List;
@@ -23,6 +24,7 @@ public record EvalCaseResult(
         RagQueryPlanner.QueryPlan queryPlan,
         List<ElasticsearchChannelSearchService.ChannelResult> retrievalChannels,
         RrfFusionService.RrfStats rrfStats,
+        RerankService.RerankTrace rerankTrace,
         String answer,
         Integer judgeScore,
         Boolean judgeCorrect,
@@ -49,7 +51,11 @@ public record EvalCaseResult(
             List<String> matchedQueryVariants,
             List<String> matchedChannels,
             Map<String, Integer> channelRanks,
-            Map<String, Double> rrfContributions
+            Map<String, Double> rrfContributions,
+            Integer rrfRank,
+            Double rerankScore,
+            Integer rerankRank,
+            String rerankModel
     ) {
         public RetrievedItem {
             matchedQueryVariants = matchedQueryVariants == null
