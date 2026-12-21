@@ -853,6 +853,11 @@ public class UserService {
         return tagId.substring(0, MAX_TAG_ID_LENGTH);
     }
 
+    public boolean canUploadToOrganization(String userId, String orgTag) {
+        String tags = resolveUser(userId).getOrgTags();
+        return tags != null && Arrays.asList(tags.split(",")).contains(orgTag);
+    }
+
     private User resolveUser(String userId) {
         try {
             Long userIdLong = Long.parseLong(userId);

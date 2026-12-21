@@ -316,20 +316,11 @@ public class UserController {
 
     // 获取当前用户组织标签信息 (供上传文件时使用)
     @GetMapping("/upload-orgs")
-    public ResponseEntity<?> getUploadOrgTags(@RequestAttribute("userId") String userId) {
+    public ResponseEntity<?> getUploadOrgTags(java.security.Principal principal) {
+        String userId = principal.getName();
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("GET_UPLOAD_ORG_TAGS");
         try {
-            LogUtils.logBusiness("GET_UPLOAD_ORG_TAGS", userId, "获取用户上传组织标签信息");
-            
-            // 获取用户所有组织标签
-            List<String> orgTags = Arrays.asList(userService.getUserOrgTags(userId).get("orgTags").toString().split(","));
-            // 获取用户主组织标签
-            String primaryOrg = userService.getUserPrimaryOrg(userId);
-            
-            Map<String, Object> responseData = new HashMap<>();
-            responseData.put("orgTags", orgTags);
-            responseData.put("primaryOrg", primaryOrg);
-            
+            Map<String, Object> responseData = userService.getUserOrgTags(userId);
             LogUtils.logUserOperation(userId, "GET_UPLOAD_ORG_TAGS", "upload_organizations", "SUCCESS");
             monitor.end("获取上传组织标签成功");
             

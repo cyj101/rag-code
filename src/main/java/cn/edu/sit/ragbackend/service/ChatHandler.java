@@ -193,7 +193,6 @@ public class ChatHandler {
                                   CompletableFuture<String> responseFuture, StringBuilder responseBuilder) {
         String completeResponse = responseBuilder.toString();
         responseFuture.complete(completeResponse);
-        sendCompletionNotification(session);
         updateConversationHistory(
                 conversationId,
                 userMessage,
@@ -201,6 +200,7 @@ public class ChatHandler {
                 sessionReferenceMappings.get(session.getId()),
                 sessionRetrievals.get(session.getId())
         );
+        sendCompletionNotification(session);
         logger.info("对话存储信息 - Redis键: {}, 值: {}", "user:" + userId + ":current_conversation", conversationId);
         cleanupSessionState(session.getId(), null);
         logger.info("消息处理完成，用户ID: {}", userId);

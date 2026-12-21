@@ -42,13 +42,16 @@ public class SecurityConfig {
             // 禁用CSRF保护
             http.csrf(csrf -> csrf.disable())
                     // 配置请求的授权规则
+                    .exceptionHandling(errors -> errors
+                            .authenticationEntryPoint((request, response, cause) -> response.setStatus(401))
+                            .accessDeniedHandler((request, response, cause) -> response.setStatus(403)))
                     .authorizeHttpRequests(authorize -> authorize
                             // 允许静态资源访问
                             .requestMatchers("/", "/test.html", "/static/test.html", "/static/**", "/*.js", "/*.css", "/*.ico").permitAll()
                             // 允许 WebSocket 连接
                             .requestMatchers("/chat/**", "/ws/**").permitAll()
                             // 允许登录注册接口
-                            .requestMatchers("/api/v1/users/register", "/api/v1/users/login").permitAll()
+                            .requestMatchers("/api/v1/users/register", "/api/v1/users/login", "/api/v1/auth/refreshToken").permitAll()
                             // 允许测试接口
                             .requestMatchers("/api/v1/test/**").permitAll()
                             // 文件上传和下载相关接口 - 普通用户和管理员都可访问

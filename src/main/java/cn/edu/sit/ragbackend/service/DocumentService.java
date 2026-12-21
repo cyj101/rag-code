@@ -103,14 +103,8 @@ public class DocumentService {
             String documentInstanceId = String.valueOf(fileUpload.getId());
             
             // 1. 删除 Elasticsearch 中的数据（按实例，不误删同内容的其他实例）
-            try {
-                elasticsearchService.deleteByDocumentInstanceId(documentInstanceId);
-                logger.info("成功从 Elasticsearch 删除文档实例: {}", documentInstanceId);
-            } catch (Exception e) {
-                logger.error("从 Elasticsearch 删除文档实例时出错: {}", documentInstanceId, e);
-                // 继续删除其他数据
-            }
-            
+            elasticsearchService.deleteByDocumentInstanceId(documentInstanceId);
+
             // 2. 删除 MinIO 中的文件（实例 key，必要时清理无共享的旧 MD5 key）
             try {
                 uploadService.removeMergedObject(fileUpload);
@@ -149,12 +143,7 @@ public class DocumentService {
         String documentInstanceId = String.valueOf(fileUpload.getId());
 
         try (InputStream fileStream = uploadService.getMergedFileStream(fileUpload)) {
-            try {
-                elasticsearchService.deleteByDocumentInstanceId(documentInstanceId);
-                logger.info("重建前已清理 Elasticsearch 文档实例: {}", documentInstanceId);
-            } catch (Exception e) {
-                logger.warn("重建前清理 Elasticsearch 失败: documentInstanceId={}, error={}", documentInstanceId, e.getMessage());
-            }
+            elasticsearchService.deleteByDocumentInstanceId(documentInstanceId);
 
             documentVectorRepository.deleteByDocumentInstanceId(documentInstanceId);
             documentParentChunkRepository.deleteByDocumentInstanceId(documentInstanceId);

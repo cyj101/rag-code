@@ -58,7 +58,8 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
             // 这些API只需要用户身份验证，不需要对特定资源进行权限检查
             // 控制器方法通过@RequestAttribute("userId")获取用户ID
             if (path.matches(".*/upload/chunk.*") || 
-                path.matches(".*/upload/merge.*") || 
+                path.matches(".*/upload/merge.*") ||
+                path.equals("/api/v1/upload/status") ||
                 path.matches(".*/documents/uploads.*") ||
                 path.matches(".*/documents/accessible.*") ||
                 path.matches(".*/documents/page-preview.*") ||

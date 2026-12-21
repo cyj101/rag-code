@@ -132,6 +132,10 @@ public class UploadController {
             }
 
             if (!userService.isAdminUser(userId)) {
+                if (!userService.canUploadToOrganization(userId, orgTag)) {
+                    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                            .body(Map.of("code", 403, "message", "没有该组织的上传权限"));
+                }
                 OrganizationTag uploadOrg = userService.getOrganizationTag(orgTag);
                 Long uploadMaxSizeBytes = uploadOrg.getUploadMaxSizeBytes();
                 long estimatedUploadedBytes = (long) chunkIndex * DEFAULT_CHUNK_SIZE_BYTES + file.getSize();
@@ -209,7 +213,7 @@ public class UploadController {
             String fileName = "unknown";
             String fileType = "unknown";
             try {
-                Optional<FileUpload> fileUpload = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5);
+                Optional<FileUpload> fileUpload = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, userId);
                 if (fileUpload.isPresent()) {
                     fileName = fileUpload.get().getFileName();
                     fileType = getFileType(fileName);

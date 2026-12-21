@@ -1,6 +1,5 @@
 HELP.md
 target/
-frontend/
 /.pnpm-store/
 /frontend/node_modules/
 /frontend/dist/
@@ -42,9 +41,11 @@ logs/
 eval-reports/
 /scripts/
 /docs/
-/eval/rag-baseline/results/
-/eval/rag-baseline/loaded_documents.json
-eval/STAGE2_QUERY_EXPANSION_COMPARISON.json
-eval/STAGE2_QUERY_EXPANSION_REPORT.md
+
+#/eval/rag-baseline/results/
+#/eval/rag-baseline/loaded_documents.json
+#eval/STAGE2_QUERY_EXPANSION_COMPARISON.json
+#eval/STAGE2_QUERY_EXPANSION_REPORT.md
+eval/
 __pycache__/
 *.pyc

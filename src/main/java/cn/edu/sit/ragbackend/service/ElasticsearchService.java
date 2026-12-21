@@ -1,6 +1,7 @@
 package cn.edu.sit.ragbackend.service;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.Refresh;
 import co.elastic.clients.elasticsearch.core.BulkRequest;
 import co.elastic.clients.elasticsearch.core.BulkResponse;
 import co.elastic.clients.elasticsearch.core.CountResponse;
@@ -45,7 +46,7 @@ public class ElasticsearchService {
                     .toList();
 
             // 创建BulkRequest对象，并将批量操作列表添加到请求中
-            BulkRequest request = BulkRequest.of(b -> b.operations(bulkOperations));
+            BulkRequest request = BulkRequest.of(b -> b.operations(bulkOperations).refresh(Refresh.WaitFor));
             
             // 执行批量索引操作
             BulkResponse response = esClient.bulk(request);
@@ -76,6 +77,7 @@ public class ElasticsearchService {
     public void deleteByFileMd5(String fileMd5) {
         try {
             DeleteByQueryRequest request = DeleteByQueryRequest.of(d -> d
+                    .refresh(true)
                     .index("knowledge_base")
                     .query(q -> q.term(t -> t.field("fileMd5").value(fileMd5)))
             );
@@ -91,6 +93,7 @@ public class ElasticsearchService {
     public void deleteByDocumentInstanceId(String documentInstanceId) {
         try {
             DeleteByQueryRequest request = DeleteByQueryRequest.of(d -> d
+                    .refresh(true)
                     .index("knowledge_base")
                     .query(q -> q.term(t -> t.field("documentInstanceId").value(documentInstanceId)))
             );
